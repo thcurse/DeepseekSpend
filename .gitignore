@@ -2,3 +2,10 @@
 .worktrees/
 work/
 outputs/
+
+# .NET and Visual Studio
+[Bb]in/
+[Oo]bj/
+.vs/
+*.user
+*.suo

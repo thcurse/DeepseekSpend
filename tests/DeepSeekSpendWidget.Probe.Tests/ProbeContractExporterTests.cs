@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using DeepSeekSpendWidget.Probe.Probe;
 
 namespace DeepSeekSpendWidget.Probe.Tests;
@@ -791,6 +792,62 @@ public sealed class ProbeContractExporterTests
         }
     }
 
+    [Fact]
+    public async Task ExportAsync_rejects_output_reparse_points_without_touching_the_target()
+    {
+        var parent = CreateTemporaryDirectory();
+        var root = Path.Combine(parent, "contract");
+        var external = Path.Combine(parent, "external");
+        var externalFile = Path.Combine(external, "outside.txt");
+        const string externalContent = "outside-content";
+        try
+        {
+            Directory.CreateDirectory(root);
+            Directory.CreateDirectory(external);
+            await File.WriteAllTextAsync(
+                Path.Combine(root, "contract.json"),
+                "old-contract-marker",
+                TestContext.Current.CancellationToken);
+            await File.WriteAllTextAsync(
+                externalFile,
+                externalContent,
+                TestContext.Current.CancellationToken);
+            File.SetAttributes(externalFile, FileAttributes.ReadOnly);
+            var link = Path.Combine(root, "external-link");
+            await CreateJunctionAsync(link, external);
+            var (candidates, assignments) = CreateExportData();
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    root,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+
+            Assert.Contains("reparse point", exception.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(
+                "old-contract-marker",
+                await File.ReadAllTextAsync(
+                    Path.Combine(root, "contract.json"),
+                    TestContext.Current.CancellationToken));
+            Assert.Equal(
+                externalContent,
+                await File.ReadAllTextAsync(
+                    externalFile,
+                    TestContext.Current.CancellationToken));
+            Assert.True(File.GetAttributes(externalFile).HasFlag(FileAttributes.ReadOnly));
+            Assert.Empty(Directory.GetDirectories(parent, ".contract.stage-*"));
+            Assert.Empty(Directory.GetDirectories(parent, ".contract.backup-*"));
+        }
+        finally
+        {
+            RemoveKnownExportJunctions(parent, root, "external-link");
+            if (File.Exists(externalFile))
+                File.SetAttributes(externalFile, FileAttributes.Normal);
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -919,6 +976,47 @@ public sealed class ProbeContractExporterTests
     {
         foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
             File.SetAttributes(path, FileAttributes.Normal);
+    }
+
+    private static async Task CreateJunctionAsync(string link, string target)
+    {
+        Assert.DoesNotContain('"', link);
+        Assert.DoesNotContain('"', target);
+        using var process = Process.Start(new ProcessStartInfo("cmd.exe")
+        {
+            Arguments = $"/d /c mklink /J \"{link}\" \"{target}\"",
+            CreateNoWindow = true,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        }) ?? throw new InvalidOperationException("Failed to start mklink.");
+        var standardOutput = process.StandardOutput.ReadToEndAsync(
+            TestContext.Current.CancellationToken);
+        var standardError = process.StandardError.ReadToEndAsync(
+            TestContext.Current.CancellationToken);
+        await process.WaitForExitAsync(TestContext.Current.CancellationToken);
+        Assert.True(
+            process.ExitCode == 0,
+            $"mklink failed: {await standardOutput} {await standardError}");
+    }
+
+    private static void RemoveKnownExportJunctions(
+        string parent,
+        string outputDirectory,
+        string junctionName)
+    {
+        var possibleContainers = Directory.Exists(parent)
+            ? Directory.GetDirectories(parent, ".contract.*").Append(outputDirectory)
+            : [];
+        foreach (var container in possibleContainers)
+        {
+            var junction = Path.Combine(container, junctionName);
+            if (Directory.Exists(junction)
+                && File.GetAttributes(junction).HasFlag(FileAttributes.ReparsePoint))
+            {
+                Directory.Delete(junction, recursive: false);
+            }
+        }
     }
 
     private sealed record CandidateDefinition(

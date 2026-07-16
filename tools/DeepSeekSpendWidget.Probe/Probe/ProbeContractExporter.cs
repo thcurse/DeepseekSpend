@@ -543,6 +543,9 @@ internal static class ProbeContractExporter
             parentDirectory,
             $".{directoryName}.failed-new-{operationId}");
 
+        if (Directory.Exists(outputDirectory))
+            EnsureOutputContainsNoReparsePoints(outputDirectory);
+
         Directory.CreateDirectory(parentDirectory);
         Directory.CreateDirectory(stageDirectory);
         var oldExportMoved = false;
@@ -630,31 +633,79 @@ internal static class ProbeContractExporter
 
     private static void DeleteInternalDirectory(string path)
     {
-        if (!Directory.Exists(path))
+        var root = new DirectoryInfo(path);
+        if (!root.Exists)
             return;
 
-        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+        DeleteInternalDirectory(root);
+    }
+
+    private static void DeleteInternalDirectory(DirectoryInfo directory)
+    {
+        var directoryAttributes = directory.Attributes;
+        if (directoryAttributes.HasFlag(FileAttributes.ReparsePoint))
         {
-            File.SetAttributes(
-                file,
-                File.GetAttributes(file) & ~(FileAttributes.ReadOnly | FileAttributes.System));
+            Directory.Delete(directory.FullName, recursive: false);
+            return;
         }
 
-        var directories = Directory.EnumerateDirectories(
-                path,
-                "*",
-                SearchOption.AllDirectories)
-            .Append(path)
-            .OrderByDescending(directory => directory.Length);
-        foreach (var directory in directories)
+        foreach (var entry in directory.EnumerateFileSystemInfos())
         {
-            File.SetAttributes(
-                directory,
-                File.GetAttributes(directory)
-                    & ~(FileAttributes.ReadOnly | FileAttributes.System));
+            var attributes = entry.Attributes;
+            if (attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                if (attributes.HasFlag(FileAttributes.Directory))
+                    Directory.Delete(entry.FullName, recursive: false);
+                else
+                    File.Delete(entry.FullName);
+                continue;
+            }
+
+            if (attributes.HasFlag(FileAttributes.Directory))
+            {
+                DeleteInternalDirectory(new DirectoryInfo(entry.FullName));
+                continue;
+            }
+
+            ClearBlockingAttributes(entry.FullName, attributes);
+            File.Delete(entry.FullName);
         }
 
-        Directory.Delete(path, recursive: true);
+        ClearBlockingAttributes(directory.FullName, directoryAttributes);
+        Directory.Delete(directory.FullName, recursive: false);
+    }
+
+    private static void EnsureOutputContainsNoReparsePoints(string outputDirectory)
+    {
+        var pending = new Stack<DirectoryInfo>();
+        pending.Push(new DirectoryInfo(outputDirectory));
+        while (pending.TryPop(out var directory))
+        {
+            if (directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                throw new InvalidOperationException(
+                    "Output directory cannot contain a reparse point.");
+            }
+
+            foreach (var entry in directory.EnumerateFileSystemInfos())
+            {
+                var attributes = entry.Attributes;
+                if (attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    throw new InvalidOperationException(
+                        "Output directory cannot contain a reparse point.");
+                }
+                if (attributes.HasFlag(FileAttributes.Directory))
+                    pending.Push(new DirectoryInfo(entry.FullName));
+            }
+        }
+    }
+
+    private static void ClearBlockingAttributes(string path, FileAttributes attributes)
+    {
+        var safeAttributes = attributes & ~(FileAttributes.ReadOnly | FileAttributes.System);
+        if (safeAttributes != attributes)
+            File.SetAttributes(path, safeAttributes);
     }
 
     private static void TryDeleteInternalDirectory(string path)

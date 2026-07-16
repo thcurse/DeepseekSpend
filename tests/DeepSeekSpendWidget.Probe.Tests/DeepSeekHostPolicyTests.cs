@@ -63,4 +63,30 @@ public sealed class DeepSeekHostPolicyTests
             "https://platform.deepseek.com/api/accounts/{id}/usage",
             DeepSeekHostPolicy.ToSafeEndpoint(uri));
     }
+
+    [Theory]
+    [InlineData("/api/accounts/alice@example.com/usage", "/api/accounts/{id}/usage")]
+    [InlineData("/api/accounts/alice/usage", "/api/accounts/{id}/usage")]
+    [InlineData("/api/users/bob/usage", "/api/users/{id}/usage")]
+    [InlineData("/api/Users/Casey/usage", "/api/Users/{id}/usage")]
+    public void ToSafeEndpoint_redacts_segments_after_identity_resources(
+        string path,
+        string expectedPath)
+    {
+        var uri = new Uri("https://platform.deepseek.com" + path);
+
+        Assert.Equal(
+            "https://platform.deepseek.com" + expectedPath,
+            DeepSeekHostPolicy.ToSafeEndpoint(uri));
+    }
+
+    [Fact]
+    public void ToSafeEndpoint_preserves_static_route_segments()
+    {
+        var uri = new Uri("https://platform.deepseek.com/api/usage/today");
+
+        Assert.Equal(
+            "https://platform.deepseek.com/api/usage/today",
+            DeepSeekHostPolicy.ToSafeEndpoint(uri));
+    }
 }

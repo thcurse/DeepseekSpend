@@ -2,6 +2,30 @@ namespace DeepSeekSpendWidget.Probe.Probe;
 
 internal static class DeepSeekHostPolicy
 {
+    private static readonly HashSet<string> IdentityResourceSegments = new(
+        StringComparer.OrdinalIgnoreCase)
+    {
+        "accounts",
+        "account",
+        "users",
+        "user",
+        "members",
+        "member",
+        "organizations",
+        "organization",
+        "organisations",
+        "organisation",
+        "orgs",
+        "teams",
+        "team",
+        "projects",
+        "project",
+        "workspaces",
+        "workspace",
+        "tenants",
+        "tenant",
+    };
+
     internal static bool IsAllowed(Uri uri)
     {
         if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
@@ -19,8 +43,15 @@ internal static class DeepSeekHostPolicy
         if (!IsAllowed(uri))
             throw new ArgumentException("Only HTTPS DeepSeek endpoints are allowed.", nameof(uri));
 
-        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.None)
-            .Select(SanitizeIdentifier);
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.None);
+        for (var index = 0; index < segments.Length; index++)
+        {
+            segments[index] = index > 0
+                && IdentityResourceSegments.Contains(segments[index - 1])
+                ? "{id}"
+                : SanitizeIdentifier(segments[index]);
+        }
+
         return uri.GetLeftPart(UriPartial.Authority) + string.Join('/', segments);
     }
 

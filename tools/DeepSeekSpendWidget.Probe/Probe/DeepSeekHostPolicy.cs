@@ -7,6 +7,9 @@ internal static class DeepSeekHostPolicy
         if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
             return false;
 
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+            return false;
+
         return string.Equals(uri.Host, "deepseek.com", StringComparison.OrdinalIgnoreCase)
             || uri.Host.EndsWith(".deepseek.com", StringComparison.OrdinalIgnoreCase);
     }
@@ -24,7 +27,9 @@ internal static class DeepSeekHostPolicy
     internal static string SanitizeIdentifier(string segment)
     {
         if (Guid.TryParse(segment, out _)
-            || (segment.Length >= 6 && segment.All(char.IsDigit))
+            || (segment.Length > 0 && segment.All(char.IsDigit))
+            || (segment.Length >= 16 && segment.All(Uri.IsHexDigit))
+            || (segment.Contains('%') && Uri.UnescapeDataString(segment).Contains('@'))
             || (segment.Length >= 20
                 && segment.All(character => char.IsLetterOrDigit(character)
                     || character is '-' or '_')))

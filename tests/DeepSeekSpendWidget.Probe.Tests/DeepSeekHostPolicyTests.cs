@@ -17,6 +17,22 @@ public sealed class DeepSeekHostPolicyTests
     }
 
     [Fact]
+    public void IsAllowed_rejects_userinfo()
+    {
+        var uri = new Uri("https://alice:secret@platform.deepseek.com/api/usage");
+
+        Assert.False(DeepSeekHostPolicy.IsAllowed(uri));
+    }
+
+    [Fact]
+    public void ToSafeEndpoint_rejects_userinfo_without_exposing_credentials()
+    {
+        var uri = new Uri("https://alice:secret@platform.deepseek.com/api/usage");
+
+        Assert.Throws<ArgumentException>(() => DeepSeekHostPolicy.ToSafeEndpoint(uri));
+    }
+
+    [Fact]
     public void ToSafeEndpoint_removes_query_and_fragment()
     {
         var uri = new Uri("https://platform.deepseek.com/api/usage?account=secret#section");
@@ -30,6 +46,19 @@ public sealed class DeepSeekHostPolicyTests
     {
         var uri = new Uri(
             "https://platform.deepseek.com/api/accounts/3f14a950-72e6-4d32-a202-2d20f0c13f66/usage");
+        Assert.Equal(
+            "https://platform.deepseek.com/api/accounts/{id}/usage",
+            DeepSeekHostPolicy.ToSafeEndpoint(uri));
+    }
+
+    [Theory]
+    [InlineData("alice%40example.com")]
+    [InlineData("12345")]
+    [InlineData("0123456789abcdef")]
+    public void ToSafeEndpoint_redacts_additional_sensitive_path_segments(string segment)
+    {
+        var uri = new Uri($"https://platform.deepseek.com/api/accounts/{segment}/usage");
+
         Assert.Equal(
             "https://platform.deepseek.com/api/accounts/{id}/usage",
             DeepSeekHostPolicy.ToSafeEndpoint(uri));

@@ -65,6 +65,16 @@ public sealed class DeepSeekHostPolicyTests
     }
 
     [Theory]
+    [InlineData("eyJhbGciOiJIUzI1NiJ9.abc.signature")]
+    [InlineData("abcdefghijklmnopqrstuv==")]
+    [InlineData("abc%2Bdef%2Fghi%3D0123456789")]
+    [InlineData("abcdefghijklmnopqrstuv")]
+    public void SanitizeIdentifier_redacts_common_long_token_formats(string segment)
+    {
+        Assert.Equal("{id}", DeepSeekHostPolicy.SanitizeIdentifier(segment));
+    }
+
+    [Theory]
     [InlineData("/api/accounts/alice@example.com/usage", "/api/accounts/{id}/usage")]
     [InlineData("/api/accounts/alice/usage", "/api/accounts/{id}/usage")]
     [InlineData("/api/users/bob/usage", "/api/users/{id}/usage")]

@@ -82,9 +82,14 @@ internal static class DeepSeekHostPolicy
             || (segment.Length >= 16 && segment.All(Uri.IsHexDigit))
             || (segment.Contains('%') && Uri.UnescapeDataString(segment).Contains('@'))
             || (segment.Length >= 20
-                && segment.All(character => char.IsLetterOrDigit(character)
-                    || character is '-' or '_')))
+                && segment.All(IsCommonTokenCharacter)))
             return "{id}";
         return segment;
+    }
+
+    private static bool IsCommonTokenCharacter(char character)
+    {
+        return char.IsLetterOrDigit(character)
+            || character is '-' or '_' or '.' or '+' or '=' or '%';
     }
 }

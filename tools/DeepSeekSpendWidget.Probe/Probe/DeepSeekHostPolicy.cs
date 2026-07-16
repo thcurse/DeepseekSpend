@@ -2,28 +2,45 @@ namespace DeepSeekSpendWidget.Probe.Probe;
 
 internal static class DeepSeekHostPolicy
 {
-    private static readonly HashSet<string> IdentityResourceSegments = new(
+    private static readonly HashSet<string> IdentityCollectionSegments = new(
         StringComparer.OrdinalIgnoreCase)
     {
         "accounts",
-        "account",
         "users",
-        "user",
         "members",
-        "member",
         "organizations",
-        "organization",
         "organisations",
-        "organisation",
         "orgs",
         "teams",
-        "team",
         "projects",
-        "project",
         "workspaces",
-        "workspace",
         "tenants",
-        "tenant",
+    };
+
+    private static readonly HashSet<string> StaticIdentityRouteSegments = new(
+        StringComparer.OrdinalIgnoreCase)
+    {
+        "balance",
+        "balances",
+        "usage",
+        "quota",
+        "billing",
+        "costs",
+        "spend",
+        "tokens",
+        "current",
+        "me",
+        "profile",
+        "today",
+        "month",
+        "history",
+        "stats",
+        "summary",
+        "settings",
+        "status",
+        "search",
+        "list",
+        "count",
     };
 
     internal static bool IsAllowed(Uri uri)
@@ -46,8 +63,11 @@ internal static class DeepSeekHostPolicy
         var segments = uri.AbsolutePath.Split('/', StringSplitOptions.None);
         for (var index = 0; index < segments.Length; index++)
         {
-            segments[index] = index > 0
-                && IdentityResourceSegments.Contains(segments[index - 1])
+            var followsIdentityCollection = index > 0
+                && IdentityCollectionSegments.Contains(segments[index - 1]);
+            segments[index] = followsIdentityCollection
+                && segments[index].Length > 0
+                && !StaticIdentityRouteSegments.Contains(segments[index])
                 ? "{id}"
                 : SanitizeIdentifier(segments[index]);
         }

@@ -276,14 +276,79 @@ public sealed class ProbeContractExporterTests
         }
     }
 
+    [Fact]
+    public async Task ExportAsync_rejects_nonstandard_method_payloads_without_replacing_old_output()
+    {
+        var parent = CreateTemporaryDirectory();
+        var root = Path.Combine(parent, "contract");
+        try
+        {
+            Directory.CreateDirectory(root);
+            await File.WriteAllTextAsync(
+                Path.Combine(root, "contract.json"),
+                "old-contract-marker",
+                TestContext.Current.CancellationToken);
+            var before = ReadDirectorySnapshot(root);
+            var (candidates, assignments) = CreateExportData();
+            candidates[0] = candidates[0] with { Method = "ACCESSTOKEN" };
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    root,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+
+            Assert.Equal(before, ReadDirectorySnapshot(root));
+        }
+        finally
+        {
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportAsync_collapses_vendor_json_media_types_to_application_json()
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            candidates[0] = candidates[0] with
+            {
+                ContentType = "application/vnd.access-token+json; profile=\"live-secret\"",
+            };
+
+            await ProbeContractExporter.ExportAsync(
+                root,
+                candidates,
+                assignments,
+                new ProbeVerdict(true, true, DateTimeOffset.UtcNow));
+
+            var fixtures = await ReadFixtureTextAsync(root);
+            Assert.Contains("\"contentType\": \"application/json\"", fixtures);
+            Assert.DoesNotContain("access-token", fixtures);
+            Assert.DoesNotContain("live-secret", fixtures);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("{\"total_tokens\":128640}")]
     [InlineData("{\"total_tokens\":1e-100}")]
+    [InlineData("{\"balance\":0e12345678901234567890}")]
+    [InlineData("{\"balance\":-0}")]
+    [InlineData("{\"balance\":0.0}")]
+    [InlineData("{\"balance\":0e0}")]
     [InlineData("{\"name\":\"alice@example.com\"}")]
     [InlineData("{\"total_tokens\":0,\"total_tokens\":0}")]
     [InlineData("{\"accessToken\":0}")]
     [InlineData("{\"owner@example.com\":0}")]
     [InlineData("{\"accounts\":{\"ab12\":{\"balance\":0}}}")]
+    [InlineData("{\"accounts\":{\"a1\":{\"balance\":0}}}")]
     [InlineData("{\"active\":true}")]
     [InlineData("{\"redacted_secret\":0}")]
     [InlineData("{invalid")]
@@ -381,6 +446,70 @@ public sealed class ProbeContractExporterTests
         }
     }
 
+    [Fact]
+    public async Task ExportAsync_accepts_safe_schema_fields_inside_identity_collections()
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            candidates[0] = candidates[0] with
+            {
+                Projection = candidates[0].Projection with
+                {
+                    SanitizedJson =
+                        "{\"accounts\":{\"id\":\"<redacted>\",\"balance\":0,\"unknown_field\":false}}",
+                },
+            };
+
+            await ProbeContractExporter.ExportAsync(
+                root,
+                candidates,
+                assignments,
+                new ProbeVerdict(true, true, DateTimeOffset.UtcNow));
+
+            Assert.True(File.Exists(Path.Combine(root, "contract.json")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportAsync_ignores_unreferenced_unsafe_candidates()
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            candidates.Add(new ResponseCandidate(
+                Guid.NewGuid(),
+                "ACCESSTOKEN",
+                "http://example.org/api/secret?access_token=live",
+                500,
+                "text/plain; secret=live",
+                DateTimeOffset.UtcNow,
+                new JsonShapeProjection(
+                    "{\"secret\":\"unreferenced-secret\"}",
+                    [new NumericLeaf("$.secret", 999m)])));
+
+            await ProbeContractExporter.ExportAsync(
+                root,
+                candidates,
+                assignments,
+                new ProbeVerdict(true, true, DateTimeOffset.UtcNow));
+
+            var fixtures = await ReadFixtureTextAsync(root);
+            Assert.DoesNotContain("unreferenced-secret", fixtures);
+            Assert.Equal(6, Directory.GetFiles(Path.Combine(root, "fixtures")).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("$.accessToken.value")]
     [InlineData("$.apiKey.value")]
@@ -414,6 +543,8 @@ public sealed class ProbeContractExporterTests
     [InlineData("balance")]
     [InlineData("$..balance")]
     [InlineData("$.data[-1]")]
+    [InlineData("$.data[00].total")]
+    [InlineData("$.data[12345678901234567890].total")]
     [InlineData("$.data[0]tail")]
     [InlineData("$.")]
     public async Task ExportAsync_rejects_malformed_json_paths(string jsonPath)
@@ -619,6 +750,47 @@ public sealed class ProbeContractExporterTests
         }
     }
 
+    [Fact]
+    public async Task ExportAsync_replaces_read_only_old_exports_without_internal_residue()
+    {
+        var parent = CreateTemporaryDirectory();
+        var root = Path.Combine(parent, "contract");
+        try
+        {
+            var fixtures = Path.Combine(root, "fixtures");
+            Directory.CreateDirectory(fixtures);
+            await File.WriteAllTextAsync(
+                Path.Combine(root, "contract.json"),
+                "old-contract-marker",
+                TestContext.Current.CancellationToken);
+            var staleFixture = Path.Combine(fixtures, "response-99.json");
+            await File.WriteAllTextAsync(
+                staleFixture,
+                "old-fixture-marker",
+                TestContext.Current.CancellationToken);
+            File.SetAttributes(staleFixture, FileAttributes.ReadOnly);
+            var (candidates, assignments) = CreateExportData();
+
+            await ProbeContractExporter.ExportAsync(
+                root,
+                candidates,
+                assignments,
+                new ProbeVerdict(true, true, DateTimeOffset.UtcNow));
+
+            var contract = await File.ReadAllTextAsync(
+                Path.Combine(root, "contract.json"),
+                TestContext.Current.CancellationToken);
+            Assert.DoesNotContain("old-contract-marker", contract);
+            Assert.False(File.Exists(Path.Combine(root, "fixtures", "response-99.json")));
+            Assert.Equal([root], Directory.GetDirectories(parent));
+        }
+        finally
+        {
+            ClearReadOnlyRecursively(parent);
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -741,6 +913,12 @@ public sealed class ProbeContractExporterTests
                 path => Path.GetRelativePath(root, path),
                 File.ReadAllText,
                 StringComparer.Ordinal);
+    }
+
+    private static void ClearReadOnlyRecursively(string root)
+    {
+        foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+            File.SetAttributes(path, FileAttributes.Normal);
     }
 
     private sealed record CandidateDefinition(

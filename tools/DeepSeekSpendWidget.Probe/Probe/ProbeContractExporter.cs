@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.IO;
 using System.Net.Http.Headers;
 using System.Text;
@@ -20,6 +21,19 @@ internal static class ProbeContractExporter
         Converters = { new JsonStringEnumConverter() },
     };
 
+    private static readonly SemaphoreSlim ExportGate = new(1, 1);
+
+    private static readonly HashSet<string> AllowedMethods = new(StringComparer.Ordinal)
+    {
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "HEAD",
+        "OPTIONS",
+    };
+
     private static readonly string[] ForbiddenJsonPathFragments =
     [
         "authorization",
@@ -39,117 +53,135 @@ internal static class ProbeContractExporter
         ProbeVerdict verdict)
     {
         var fullOutputDirectory = NormalizeOutputDirectory(outputDirectory);
-
-        if (!verdict.SessionRestored || !verdict.PortalNumbersMatched)
+        await ExportGate.WaitAsync();
+        try
         {
-            throw new InvalidOperationException(
-                "The probe verdict must confirm session restoration and portal number matching.");
-        }
-
-        var metrics = Enum.GetValues<ProbeMetric>();
-        if (assignments.Count != metrics.Length
-            || assignments.Select(assignment => assignment.Metric).Distinct().Count() != metrics.Length
-            || metrics.Any(metric => assignments.All(assignment => assignment.Metric != metric)))
-        {
-            throw new InvalidOperationException(
-                "All six metrics must be assigned exactly once.");
-        }
-
-        foreach (var assignment in assignments)
-            EnsureSafeJsonPath(assignment.JsonPath);
-
-        if (candidates.Select(candidate => candidate.Id).Distinct().Count() != candidates.Count)
-            throw new InvalidOperationException("Candidate IDs must be unique.");
-
-        var validatedCandidates = candidates.Select(ValidateCandidate)
-            .ToDictionary(candidate => candidate.Source.Id);
-        var observedValues = new Dictionary<ProbeMetric, decimal>();
-        foreach (var assignment in assignments)
-        {
-            if (!validatedCandidates.TryGetValue(assignment.CandidateId, out var candidate))
+            if (!verdict.SessionRestored || !verdict.PortalNumbersMatched)
             {
                 throw new InvalidOperationException(
-                    "Metric assignment must reference exactly one candidate.");
-            }
-            if (!string.Equals(
-                assignment.EndpointPath,
-                candidate.Source.EndpointPath,
-                StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    "Metric assignment endpoint must match its candidate endpoint.");
+                    "The probe verdict must confirm session restoration and portal number matching.");
             }
 
-            if (candidate.Source.Projection.UnsupportedNumericLeaves.Any(leaf =>
-                string.Equals(leaf.JsonPath, assignment.JsonPath, StringComparison.Ordinal)))
+            var metrics = Enum.GetValues<ProbeMetric>();
+            if (assignments.Count != metrics.Length
+                || assignments.Select(assignment => assignment.Metric).Distinct().Count() != metrics.Length
+                || metrics.Any(metric => assignments.All(assignment => assignment.Metric != metric)))
             {
                 throw new InvalidOperationException(
-                    "Metric assignment cannot reference an unsupported numeric leaf.");
+                    "All six metrics must be assigned exactly once.");
             }
 
-            var matchingLeaves = candidate.Source.Projection.NumericLeaves
-                .Where(leaf => string.Equals(
-                    leaf.JsonPath,
-                    assignment.JsonPath,
+            foreach (var assignment in assignments)
+                EnsureSafeJsonPath(assignment.JsonPath);
+
+            if (candidates.Select(candidate => candidate.Id).Distinct().Count() != candidates.Count)
+                throw new InvalidOperationException("Candidate IDs must be unique.");
+
+            var candidatesById = candidates.ToDictionary(candidate => candidate.Id);
+            var validatedCandidates = new Dictionary<Guid, ValidatedCandidate>();
+            foreach (var candidateId in assignments
+                .Select(assignment => assignment.CandidateId)
+                .Distinct())
+            {
+                if (!candidatesById.TryGetValue(candidateId, out var candidate))
+                {
+                    throw new InvalidOperationException(
+                        "Metric assignment must reference exactly one candidate.");
+                }
+                validatedCandidates.Add(candidateId, ValidateCandidate(candidate));
+            }
+            var observedValues = new Dictionary<ProbeMetric, decimal>();
+            foreach (var assignment in assignments)
+            {
+                if (!validatedCandidates.TryGetValue(assignment.CandidateId, out var candidate))
+                {
+                    throw new InvalidOperationException(
+                        "Metric assignment must reference exactly one candidate.");
+                }
+                if (!string.Equals(
+                    assignment.EndpointPath,
+                    candidate.Source.EndpointPath,
                     StringComparison.Ordinal))
-                .ToArray();
-            if (matchingLeaves.Length != 1)
+                {
+                    throw new InvalidOperationException(
+                        "Metric assignment endpoint must match its candidate endpoint.");
+                }
+
+                if (candidate.Source.Projection.UnsupportedNumericLeaves.Any(leaf =>
+                    string.Equals(leaf.JsonPath, assignment.JsonPath, StringComparison.Ordinal)))
+                {
+                    throw new InvalidOperationException(
+                        "Metric assignment cannot reference an unsupported numeric leaf.");
+                }
+
+                var matchingLeaves = candidate.Source.Projection.NumericLeaves
+                    .Where(leaf => string.Equals(
+                        leaf.JsonPath,
+                        assignment.JsonPath,
+                        StringComparison.Ordinal))
+                    .ToArray();
+                if (matchingLeaves.Length != 1)
+                {
+                    throw new InvalidOperationException(
+                        "Metric assignment must match exactly one supported numeric leaf.");
+                }
+                observedValues.Add(assignment.Metric, matchingLeaves[0].Value);
+            }
+
+            var inputTokens = observedValues[ProbeMetric.TodayInputTokens];
+            var outputTokens = observedValues[ProbeMetric.TodayOutputTokens];
+            var totalTokens = observedValues[ProbeMetric.TodayTotalTokens];
+            if (inputTokens + outputTokens != totalTokens)
             {
                 throw new InvalidOperationException(
-                    "Metric assignment must match exactly one supported numeric leaf.");
+                    "Observed Token values must satisfy input + output = total.");
             }
-            observedValues.Add(assignment.Metric, matchingLeaves[0].Value);
+
+            var orderedAssignments = assignments.OrderBy(assignment => assignment.Metric).ToArray();
+            var safeAssignments = orderedAssignments.Select(assignment => new
+            {
+                metric = assignment.Metric,
+                endpoint = validatedCandidates[assignment.CandidateId].Source.EndpointPath,
+                jsonPath = assignment.JsonPath,
+            }).ToArray();
+            var contract = new
+            {
+                version = 1,
+                billingTimeZone = "Asia/Shanghai",
+                metrics = safeAssignments,
+            };
+
+            var referencedCandidates = orderedAssignments
+                .Select(assignment => assignment.CandidateId)
+                .Distinct()
+                .Select(candidateId => validatedCandidates[candidateId])
+                .ToArray();
+            var fixtures = referencedCandidates.Select(candidate => new
+            {
+                endpoint = candidate.Source.EndpointPath,
+                method = candidate.Method,
+                statusCode = candidate.Source.StatusCode,
+                contentType = candidate.ContentType,
+                shape = candidate.Shape,
+            }).ToArray();
+            var safeVerdict = new
+            {
+                verdict.SessionRestored,
+                verdict.PortalNumbersMatched,
+                TokenArithmeticMatched = true,
+                verdict.ConfirmedAt,
+            };
+
+            var renderedExport = new RenderedExport(
+                JsonSerializer.Serialize(contract, Options),
+                fixtures.Select(fixture => JsonSerializer.Serialize(fixture, Options)).ToArray(),
+                JsonSerializer.Serialize(safeVerdict, Options));
+            await InstallAtomicallyAsync(fullOutputDirectory, renderedExport);
         }
-
-        var inputTokens = observedValues[ProbeMetric.TodayInputTokens];
-        var outputTokens = observedValues[ProbeMetric.TodayOutputTokens];
-        var totalTokens = observedValues[ProbeMetric.TodayTotalTokens];
-        if (inputTokens + outputTokens != totalTokens)
+        finally
         {
-            throw new InvalidOperationException(
-                "Observed Token values must satisfy input + output = total.");
+            ExportGate.Release();
         }
-
-        var orderedAssignments = assignments.OrderBy(assignment => assignment.Metric).ToArray();
-        var safeAssignments = orderedAssignments.Select(assignment => new
-        {
-            metric = assignment.Metric,
-            endpoint = validatedCandidates[assignment.CandidateId].Source.EndpointPath,
-            jsonPath = assignment.JsonPath,
-        }).ToArray();
-        var contract = new
-        {
-            version = 1,
-            billingTimeZone = "Asia/Shanghai",
-            metrics = safeAssignments,
-        };
-
-        var referencedCandidates = orderedAssignments
-            .Select(assignment => assignment.CandidateId)
-            .Distinct()
-            .Select(candidateId => validatedCandidates[candidateId])
-            .ToArray();
-        var fixtures = referencedCandidates.Select(candidate => new
-        {
-            endpoint = candidate.Source.EndpointPath,
-            method = candidate.Method,
-            statusCode = candidate.Source.StatusCode,
-            contentType = candidate.ContentType,
-            shape = candidate.Shape,
-        }).ToArray();
-        var safeVerdict = new
-        {
-            verdict.SessionRestored,
-            verdict.PortalNumbersMatched,
-            TokenArithmeticMatched = true,
-            verdict.ConfirmedAt,
-        };
-
-        var renderedExport = new RenderedExport(
-            JsonSerializer.Serialize(contract, Options),
-            fixtures.Select(fixture => JsonSerializer.Serialize(fixture, Options)).ToArray(),
-            JsonSerializer.Serialize(safeVerdict, Options));
-        await InstallAtomicallyAsync(fullOutputDirectory, renderedExport);
     }
 
     private static ValidatedCandidate ValidateCandidate(ResponseCandidate candidate)
@@ -172,11 +204,8 @@ internal static class ProbeContractExporter
                 "Candidate endpoint must be a canonical HTTPS DeepSeek endpoint.");
         }
 
-        var method = candidate.Method.ToUpperInvariant();
-        if (method.Length is 0 or > 16
-            || method.Any(character => !IsHttpTokenCharacter(character))
-            || ForbiddenJsonPathFragments.Any(fragment =>
-                method.Contains(fragment, StringComparison.OrdinalIgnoreCase)))
+        var method = candidate.Method?.ToUpperInvariant();
+        if (method is null || !AllowedMethods.Contains(method))
         {
             throw new InvalidOperationException("Candidate method is unsafe.");
         }
@@ -195,15 +224,8 @@ internal static class ProbeContractExporter
         return new ValidatedCandidate(
             candidate,
             method,
-            parsedContentType.MediaType.ToLowerInvariant(),
+            "application/json",
             ValidateAndCloneFixture(candidate.Projection.SanitizedJson));
-    }
-
-    private static bool IsHttpTokenCharacter(char character)
-    {
-        return char.IsAsciiLetterOrDigit(character)
-            || character is '!' or '#' or '$' or '%' or '&' or '\'' or '*'
-                or '+' or '-' or '.' or '^' or '_' or '`' or '|' or '~';
     }
 
     private static JsonElement ValidateAndCloneFixture(string sanitizedJson)
@@ -300,7 +322,7 @@ internal static class ProbeContractExporter
                 break;
 
             case JsonValueKind.Number:
-                if (!IsMathematicalZero(element.GetRawText()))
+                if (!string.Equals(element.GetRawText(), "0", StringComparison.Ordinal))
                 {
                     throw new InvalidOperationException(
                         "Sanitized fixture JSON must not contain observed numeric values.");
@@ -352,12 +374,19 @@ internal static class ProbeContractExporter
             || propertyName.Contains('@')
             || propertyName.Length > MaxSafePropertyNameLength
             || DeepSeekHostPolicy.SanitizeIdentifier(propertyName) != propertyName
-            || (insideIdentityCollectionMap
-                && !DeepSeekHostPolicy.IsStaticIdentityRouteSegment(propertyName)))
+            || (insideIdentityCollectionMap && LooksLikeDynamicIdentityKey(propertyName)))
         {
             throw new InvalidOperationException(
                 "Sanitized fixture JSON contains an unsafe property name.");
         }
+    }
+
+    private static bool LooksLikeDynamicIdentityKey(string propertyName)
+    {
+        return propertyName.Length is > 0 and <= 16
+            && propertyName.All(char.IsAsciiLetterOrDigit)
+            && propertyName.Any(char.IsAsciiLetter)
+            && propertyName.Any(char.IsAsciiDigit);
     }
 
     private static bool IsStableMarker(string value, string marker)
@@ -372,13 +401,6 @@ internal static class ProbeContractExporter
             && suffix[0] != '0'
             && int.TryParse(suffix, out var number)
             && number >= 2;
-    }
-
-    private static bool IsMathematicalZero(string rawNumber)
-    {
-        var exponentIndex = rawNumber.IndexOfAny(['e', 'E']);
-        var significand = exponentIndex >= 0 ? rawNumber[..exponentIndex] : rawNumber;
-        return significand.All(character => character is '0' or '-' or '+' or '.');
     }
 
     private static void EnsureSafeJsonPath(string jsonPath)
@@ -419,6 +441,18 @@ internal static class ProbeContractExporter
                 if (index == numberStart
                     || index >= jsonPath.Length
                     || jsonPath[index] != ']')
+                {
+                    ThrowUnsafeJsonPath();
+                }
+
+                var indexText = jsonPath.AsSpan(numberStart, index - numberStart);
+                if ((indexText.Length > 1 && indexText[0] == '0')
+                    || !int.TryParse(
+                        indexText,
+                        NumberStyles.None,
+                        CultureInfo.InvariantCulture,
+                        out var arrayIndex)
+                    || arrayIndex >= MaxFixtureNodes)
                 {
                     ThrowUnsafeJsonPath();
                 }
@@ -505,6 +539,9 @@ internal static class ProbeContractExporter
         var backupDirectory = Path.Combine(
             parentDirectory,
             $".{directoryName}.backup-{operationId}");
+        var failedNewDirectory = Path.Combine(
+            parentDirectory,
+            $".{directoryName}.failed-new-{operationId}");
 
         Directory.CreateDirectory(parentDirectory);
         Directory.CreateDirectory(stageDirectory);
@@ -536,24 +573,101 @@ internal static class ProbeContractExporter
 
                 Directory.Move(stageDirectory, outputDirectory);
             }
-            catch
+            catch (Exception installException)
             {
-                if (oldExportMoved
-                    && !Directory.Exists(outputDirectory)
-                    && Directory.Exists(backupDirectory))
+                try
                 {
-                    Directory.Move(backupDirectory, outputDirectory);
+                    if (oldExportMoved
+                        && !Directory.Exists(outputDirectory)
+                        && Directory.Exists(backupDirectory))
+                    {
+                        Directory.Move(backupDirectory, outputDirectory);
+                    }
+                }
+                catch (Exception restoreException)
+                {
+                    throw new AggregateException(
+                        "Export installation and restoration of the previous export both failed.",
+                        installException,
+                        restoreException);
                 }
                 throw;
             }
 
             if (oldExportMoved)
-                Directory.Delete(backupDirectory, recursive: true);
+            {
+                try
+                {
+                    DeleteInternalDirectory(backupDirectory);
+                }
+                catch (Exception cleanupException)
+                {
+                    try
+                    {
+                        Directory.Move(outputDirectory, failedNewDirectory);
+                        Directory.Move(backupDirectory, outputDirectory);
+                    }
+                    catch (Exception rollbackException)
+                    {
+                        throw new AggregateException(
+                            "The new export was installed, but backup cleanup and rollback failed.",
+                            cleanupException,
+                            rollbackException);
+                    }
+
+                    TryDeleteInternalDirectory(failedNewDirectory);
+                    throw new IOException(
+                        "Backup cleanup failed; the previous export was restored.",
+                        cleanupException);
+                }
+            }
         }
         finally
         {
-            if (Directory.Exists(stageDirectory))
-                Directory.Delete(stageDirectory, recursive: true);
+            TryDeleteInternalDirectory(stageDirectory);
+        }
+    }
+
+    private static void DeleteInternalDirectory(string path)
+    {
+        if (!Directory.Exists(path))
+            return;
+
+        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+        {
+            File.SetAttributes(
+                file,
+                File.GetAttributes(file) & ~(FileAttributes.ReadOnly | FileAttributes.System));
+        }
+
+        var directories = Directory.EnumerateDirectories(
+                path,
+                "*",
+                SearchOption.AllDirectories)
+            .Append(path)
+            .OrderByDescending(directory => directory.Length);
+        foreach (var directory in directories)
+        {
+            File.SetAttributes(
+                directory,
+                File.GetAttributes(directory)
+                    & ~(FileAttributes.ReadOnly | FileAttributes.System));
+        }
+
+        Directory.Delete(path, recursive: true);
+    }
+
+    private static void TryDeleteInternalDirectory(string path)
+    {
+        try
+        {
+            DeleteInternalDirectory(path);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
     }
 

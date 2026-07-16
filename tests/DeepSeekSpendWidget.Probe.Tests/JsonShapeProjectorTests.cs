@@ -197,6 +197,22 @@ public sealed class JsonShapeProjectorTests
     }
 
     [Fact]
+    public void Project_counts_skipped_secret_values_against_the_node_budget()
+    {
+        var hiddenSecrets = string.Join(
+            ',',
+            Enumerable.Range(0, 10_001).Select(index => $"\"secret_{index}\":0"));
+        var json = $"[0,0,0,{{{hiddenSecrets}}},42]";
+        using var document = JsonDocument.Parse(json);
+
+        var projection = JsonShapeProjector.Project(document.RootElement);
+
+        Assert.DoesNotContain(
+            projection.NumericLeaves,
+            leaf => leaf.JsonPath == "$[4]" && leaf.Value == 42m);
+    }
+
+    [Fact]
     public void Project_makes_colliding_sensitive_property_names_unique()
     {
         using var document = JsonDocument.Parse("""

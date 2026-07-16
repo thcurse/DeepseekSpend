@@ -171,7 +171,11 @@ internal static class JsonShapeProjector
                     if (!context.CanCollectNumericCandidates || !context.HasNodeBudget)
                         break;
                     if (SanitizePropertyName(property.Name) == "redacted_secret")
+                    {
+                        if (!context.TryVisitNode() || !context.HasNodeBudget)
+                            break;
                         continue;
+                    }
                     CollectNumericLeaves(
                         property.Value,
                         $"{jsonPath}.{property.Name}",

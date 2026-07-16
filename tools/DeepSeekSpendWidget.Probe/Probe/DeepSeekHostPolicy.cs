@@ -64,10 +64,10 @@ internal static class DeepSeekHostPolicy
         for (var index = 0; index < segments.Length; index++)
         {
             var followsIdentityCollection = index > 0
-                && IdentityCollectionSegments.Contains(segments[index - 1]);
+                && IsIdentityCollectionSegment(segments[index - 1]);
             segments[index] = followsIdentityCollection
                 && segments[index].Length > 0
-                && !StaticIdentityRouteSegments.Contains(segments[index])
+                && !IsStaticIdentityRouteSegment(segments[index])
                 ? "{id}"
                 : SanitizeIdentifier(segments[index]);
         }
@@ -85,6 +85,16 @@ internal static class DeepSeekHostPolicy
                 && segment.All(IsCommonTokenCharacter)))
             return "{id}";
         return segment;
+    }
+
+    internal static bool IsIdentityCollectionSegment(string segment)
+    {
+        return IdentityCollectionSegments.Contains(segment);
+    }
+
+    internal static bool IsStaticIdentityRouteSegment(string segment)
+    {
+        return StaticIdentityRouteSegments.Contains(segment);
     }
 
     private static bool IsCommonTokenCharacter(char character)

@@ -101,6 +101,562 @@ public sealed class ProbeContractExporterTests
         }
     }
 
+    [Theory]
+    [InlineData("https://platform.deepseek.com/api/balance?access_token=live")]
+    [InlineData("https://platform.deepseek.com/api/other-balance")]
+    public async Task ExportAsync_rejects_assignment_endpoint_tampering_before_writing(
+        string endpoint)
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            assignments[0] = assignments[0] with { EndpointPath = endpoint };
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    root,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+
+            Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("http://platform.deepseek.com/api/balance")]
+    [InlineData("https://platform.deepseek.com/api/balance?secret=live")]
+    [InlineData("https://platform.deepseek.com/api/balance#secret")]
+    [InlineData("https://alice:secret@platform.deepseek.com/api/balance")]
+    [InlineData("https://platform.deepseek.com/api/accounts/3f14a950-72e6-4d32-a202-2d20f0c13f66/balance")]
+    public async Task ExportAsync_rejects_noncanonical_candidate_endpoints(string endpoint)
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            candidates[0] = candidates[0] with { EndpointPath = endpoint };
+            assignments[0] = assignments[0] with { EndpointPath = endpoint };
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    root,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+
+            Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportAsync_accepts_canonical_redacted_endpoint_segments()
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            const string endpoint =
+                "https://platform.deepseek.com/api/accounts/{id}/balance";
+            candidates[0] = candidates[0] with { EndpointPath = endpoint };
+            assignments[0] = assignments[0] with { EndpointPath = endpoint };
+
+            await ProbeContractExporter.ExportAsync(
+                root,
+                candidates,
+                assignments,
+                new ProbeVerdict(true, true, DateTimeOffset.UtcNow));
+
+            var contract = await File.ReadAllTextAsync(
+                Path.Combine(root, "contract.json"),
+                TestContext.Current.CancellationToken);
+            Assert.Contains(endpoint, contract);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("GET\r\nX-Secret: live")]
+    [InlineData("secret")]
+    [InlineData("THIS-METHOD-IS-TOO-LONG")]
+    public async Task ExportAsync_rejects_unsafe_candidate_methods(string method)
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            candidates[0] = candidates[0] with { Method = method };
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    root,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+
+            Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(500, "application/json")]
+    [InlineData(200, "text/plain")]
+    public async Task ExportAsync_rechecks_candidate_capture_policy(
+        int statusCode,
+        string contentType)
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            candidates[0] = candidates[0] with
+            {
+                StatusCode = statusCode,
+                ContentType = contentType,
+            };
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    root,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+
+            Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportAsync_normalizes_method_and_strips_content_type_parameters()
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            candidates[0] = candidates[0] with
+            {
+                Method = "post",
+                ContentType = "application/json; profile=\"live-secret\"",
+            };
+
+            await ProbeContractExporter.ExportAsync(
+                root,
+                candidates,
+                assignments,
+                new ProbeVerdict(true, true, DateTimeOffset.UtcNow));
+
+            var fixtures = await ReadFixtureTextAsync(root);
+            Assert.Contains("\"method\": \"POST\"", fixtures);
+            Assert.Contains("\"contentType\": \"application/json\"", fixtures);
+            Assert.DoesNotContain("live-secret", fixtures);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("{\"total_tokens\":128640}")]
+    [InlineData("{\"total_tokens\":1e-100}")]
+    [InlineData("{\"name\":\"alice@example.com\"}")]
+    [InlineData("{\"total_tokens\":0,\"total_tokens\":0}")]
+    [InlineData("{\"accessToken\":0}")]
+    [InlineData("{\"owner@example.com\":0}")]
+    [InlineData("{\"accounts\":{\"ab12\":{\"balance\":0}}}")]
+    [InlineData("{\"active\":true}")]
+    [InlineData("{\"redacted_secret\":0}")]
+    [InlineData("{invalid")]
+    public async Task ExportAsync_rejects_unsafe_sanitized_fixtures_before_writing(
+        string sanitizedJson)
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            candidates[0] = candidates[0] with
+            {
+                Projection = candidates[0].Projection with { SanitizedJson = sanitizedJson },
+            };
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    root,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+
+            Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportAsync_rejects_fixtures_deeper_than_the_projection_limit()
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            var sanitizedJson = string.Concat(Enumerable.Repeat("{\"data\":", 66))
+                + "0"
+                + new string('}', 66);
+            candidates[0] = candidates[0] with
+            {
+                Projection = candidates[0].Projection with { SanitizedJson = sanitizedJson },
+            };
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    root,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+
+            Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportAsync_accepts_only_stable_projection_markers()
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            const string sanitizedJson = """
+                {
+                  "redacted_secret": "<redacted>",
+                  "redacted_secret_2": "<redacted>",
+                  "{id}": { "balance": 0 },
+                  "{id}_2": [0, false, null],
+                  "redacted_truncated": true,
+                  "redacted_truncated_2": true,
+                  "data": [{ "total_tokens": 0 }]
+                }
+                """;
+            candidates[0] = candidates[0] with
+            {
+                Projection = candidates[0].Projection with { SanitizedJson = sanitizedJson },
+            };
+
+            await ProbeContractExporter.ExportAsync(
+                root,
+                candidates,
+                assignments,
+                new ProbeVerdict(true, true, DateTimeOffset.UtcNow));
+
+            Assert.True(File.Exists(Path.Combine(root, "contract.json")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("$.accessToken.value")]
+    [InlineData("$.apiKey.value")]
+    [InlineData("$.owner@example.com.balance")]
+    [InlineData("$.accounts.ab12.balance")]
+    public async Task ExportAsync_rejects_unsafe_structured_json_paths(string jsonPath)
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            assignments[0] = assignments[0] with { JsonPath = jsonPath };
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    root,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+
+            Assert.Contains("unsafe JSON path", exception.Message);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("balance")]
+    [InlineData("$..balance")]
+    [InlineData("$.data[-1]")]
+    [InlineData("$.data[0]tail")]
+    [InlineData("$.")]
+    public async Task ExportAsync_rejects_malformed_json_paths(string jsonPath)
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            assignments[0] = assignments[0] with { JsonPath = jsonPath };
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    root,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+
+            Assert.Contains("unsafe JSON path", exception.Message);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportAsync_accepts_array_indexes_in_structured_json_paths()
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            const string jsonPath = "$.data[0].total_tokens";
+            assignments[0] = assignments[0] with { JsonPath = jsonPath };
+            candidates[0] = candidates[0] with
+            {
+                Projection = new JsonShapeProjection(
+                    "{\"data\":[{\"total_tokens\":0}]}",
+                    [new NumericLeaf(jsonPath, 86.42m)]),
+            };
+
+            await ProbeContractExporter.ExportAsync(
+                root,
+                candidates,
+                assignments,
+                new ProbeVerdict(true, true, DateTimeOffset.UtcNow));
+
+            var contract = await File.ReadAllTextAsync(
+                Path.Combine(root, "contract.json"),
+                TestContext.Current.CancellationToken);
+            Assert.Contains(jsonPath, contract);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportAsync_rejects_duplicate_candidate_ids_before_writing()
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            candidates[1] = candidates[1] with { Id = candidates[0].Id };
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    root,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+
+            Assert.Contains("Candidate IDs", exception.Message);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("duplicate", "exactly one supported numeric leaf")]
+    [InlineData("missing", "exactly one supported numeric leaf")]
+    [InlineData("unsupported", "unsupported numeric leaf")]
+    public async Task ExportAsync_rejects_ambiguous_numeric_mappings(
+        string problem,
+        string expectedMessage)
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            var projection = candidates[0].Projection;
+            projection = problem switch
+            {
+                "duplicate" => projection with
+                {
+                    NumericLeaves =
+                    [
+                        .. projection.NumericLeaves,
+                        new NumericLeaf("$.balance", 99m),
+                    ],
+                },
+                "missing" => projection with { NumericLeaves = [] },
+                "unsupported" => projection with
+                {
+                    UnsupportedNumericLeaves =
+                    [new UnsupportedNumericLeaf("$.balance", "not exact")],
+                },
+                _ => throw new ArgumentOutOfRangeException(nameof(problem)),
+            };
+            candidates[0] = candidates[0] with { Projection = projection };
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    root,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+
+            Assert.Contains(expectedMessage, exception.Message);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportAsync_atomically_replaces_old_fixture_sets()
+    {
+        var parent = CreateTemporaryDirectory();
+        var root = Path.Combine(parent, "contract");
+        try
+        {
+            var oldFixtures = Path.Combine(root, "fixtures");
+            Directory.CreateDirectory(oldFixtures);
+            await File.WriteAllTextAsync(
+                Path.Combine(oldFixtures, "response-99.json"),
+                "old fixture",
+                TestContext.Current.CancellationToken);
+            var (candidates, assignments) = CreateExportData();
+
+            await ProbeContractExporter.ExportAsync(
+                root,
+                candidates,
+                assignments,
+                new ProbeVerdict(true, true, DateTimeOffset.UtcNow));
+
+            Assert.False(File.Exists(Path.Combine(oldFixtures, "response-99.json")));
+            Assert.Equal(6, Directory.GetFiles(oldFixtures, "response-*.json").Length);
+            Assert.Equal([root], Directory.GetDirectories(parent));
+        }
+        finally
+        {
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportAsync_preserves_the_complete_old_export_when_validation_fails()
+    {
+        var parent = CreateTemporaryDirectory();
+        var root = Path.Combine(parent, "contract");
+        try
+        {
+            var oldFixtures = Path.Combine(root, "fixtures");
+            Directory.CreateDirectory(oldFixtures);
+            await File.WriteAllTextAsync(
+                Path.Combine(root, "contract.json"),
+                "old-contract-marker",
+                TestContext.Current.CancellationToken);
+            await File.WriteAllTextAsync(
+                Path.Combine(oldFixtures, "response-99.json"),
+                "old-fixture-marker",
+                TestContext.Current.CancellationToken);
+            var before = ReadDirectorySnapshot(root);
+            var (candidates, assignments) = CreateExportData();
+            candidates[0] = candidates[0] with
+            {
+                Projection = candidates[0].Projection with
+                {
+                    SanitizedJson = "{\"balance\":86.42}",
+                },
+            };
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    root,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+
+            Assert.Equal(before, ReadDirectorySnapshot(root));
+        }
+        finally
+        {
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task ExportAsync_rejects_missing_output_directories(string? outputDirectory)
+    {
+        var (candidates, assignments) = CreateExportData();
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            ProbeContractExporter.ExportAsync(
+                outputDirectory!,
+                candidates,
+                assignments,
+                new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+    }
+
+    [Fact]
+    public async Task ExportAsync_rejects_a_file_system_root_as_the_output_directory()
+    {
+        var temporaryDirectory = CreateTemporaryDirectory();
+        try
+        {
+            var fileSystemRoot = Path.GetPathRoot(temporaryDirectory)!;
+            var (candidates, assignments) = CreateExportData();
+
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                ProbeContractExporter.ExportAsync(
+                    fileSystemRoot,
+                    candidates,
+                    assignments,
+                    new ProbeVerdict(true, true, DateTimeOffset.UtcNow)));
+        }
+        finally
+        {
+            Directory.Delete(temporaryDirectory, recursive: true);
+        }
+    }
+
     private static (List<ResponseCandidate> Candidates, List<MetricAssignment> Assignments)
         CreateExportData(
             decimal inputTokens = 92_480,
@@ -109,21 +665,33 @@ public sealed class ProbeContractExporterTests
     {
         var definitions = new[]
         {
-            new CandidateDefinition("/api/balance", "$.balance", 86.42m, "{\"balance\":0}"),
-            new CandidateDefinition("/api/cost", "$.today", 1.38m, "{\"today\":0}"),
-            new CandidateDefinition("/api/cost", "$.month", 26.75m, "{\"month\":0}"),
             new CandidateDefinition(
-                "/api/tokens",
+                "https://platform.deepseek.com/api/balance",
+                "$.balance",
+                86.42m,
+                "{\"balance\":0}"),
+            new CandidateDefinition(
+                "https://platform.deepseek.com/api/cost",
+                "$.today",
+                1.38m,
+                "{\"today\":0}"),
+            new CandidateDefinition(
+                "https://platform.deepseek.com/api/cost",
+                "$.month",
+                26.75m,
+                "{\"month\":0}"),
+            new CandidateDefinition(
+                "https://platform.deepseek.com/api/tokens",
                 "$.input_tokens",
                 inputTokens,
                 "{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0}"),
             new CandidateDefinition(
-                "/api/tokens",
+                "https://platform.deepseek.com/api/tokens",
                 "$.output_tokens",
                 outputTokens,
                 "{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0}"),
             new CandidateDefinition(
-                "/api/tokens",
+                "https://platform.deepseek.com/api/tokens",
                 "$.total_tokens",
                 totalTokens,
                 "{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0}"),
@@ -164,6 +732,15 @@ public sealed class ProbeContractExporterTests
         var fixtures = await Task.WhenAll(fixturePaths.Select(
             path => File.ReadAllTextAsync(path, TestContext.Current.CancellationToken)));
         return string.Join(Environment.NewLine, fixtures);
+    }
+
+    private static Dictionary<string, string> ReadDirectorySnapshot(string root)
+    {
+        return Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .ToDictionary(
+                path => Path.GetRelativePath(root, path),
+                File.ReadAllText,
+                StringComparer.Ordinal);
     }
 
     private sealed record CandidateDefinition(

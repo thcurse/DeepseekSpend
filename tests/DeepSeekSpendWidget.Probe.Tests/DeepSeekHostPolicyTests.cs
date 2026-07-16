@@ -1,0 +1,37 @@
+using DeepSeekSpendWidget.Probe.Probe;
+
+namespace DeepSeekSpendWidget.Probe.Tests;
+
+public sealed class DeepSeekHostPolicyTests
+{
+    [Theory]
+    [InlineData("https://platform.deepseek.com/usage", true)]
+    [InlineData("https://api.deepseek.com/user/balance", true)]
+    [InlineData("https://deepseek.com/", true)]
+    [InlineData("http://platform.deepseek.com/usage", false)]
+    [InlineData("https://deepseek.com.example.org/usage", false)]
+    [InlineData("https://example.org/", false)]
+    public void IsAllowed_requires_https_and_deepseek_domain(string value, bool expected)
+    {
+        Assert.Equal(expected, DeepSeekHostPolicy.IsAllowed(new Uri(value)));
+    }
+
+    [Fact]
+    public void ToSafeEndpoint_removes_query_and_fragment()
+    {
+        var uri = new Uri("https://platform.deepseek.com/api/usage?account=secret#section");
+        Assert.Equal(
+            "https://platform.deepseek.com/api/usage",
+            DeepSeekHostPolicy.ToSafeEndpoint(uri));
+    }
+
+    [Fact]
+    public void ToSafeEndpoint_redacts_identifier_path_segments()
+    {
+        var uri = new Uri(
+            "https://platform.deepseek.com/api/accounts/3f14a950-72e6-4d32-a202-2d20f0c13f66/usage");
+        Assert.Equal(
+            "https://platform.deepseek.com/api/accounts/{id}/usage",
+            DeepSeekHostPolicy.ToSafeEndpoint(uri));
+    }
+}

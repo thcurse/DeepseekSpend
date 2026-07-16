@@ -1,0 +1,34 @@
+namespace DeepSeekSpendWidget.Probe.Probe;
+
+internal static class DeepSeekHostPolicy
+{
+    internal static bool IsAllowed(Uri uri)
+    {
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return string.Equals(uri.Host, "deepseek.com", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.EndsWith(".deepseek.com", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string ToSafeEndpoint(Uri uri)
+    {
+        if (!IsAllowed(uri))
+            throw new ArgumentException("Only HTTPS DeepSeek endpoints are allowed.", nameof(uri));
+
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.None)
+            .Select(SanitizeIdentifier);
+        return uri.GetLeftPart(UriPartial.Authority) + string.Join('/', segments);
+    }
+
+    internal static string SanitizeIdentifier(string segment)
+    {
+        if (Guid.TryParse(segment, out _)
+            || (segment.Length >= 6 && segment.All(char.IsDigit))
+            || (segment.Length >= 20
+                && segment.All(character => char.IsLetterOrDigit(character)
+                    || character is '-' or '_')))
+            return "{id}";
+        return segment;
+    }
+}

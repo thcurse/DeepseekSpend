@@ -12,9 +12,8 @@ internal static class ProbeContractExporter
         Converters = { new JsonStringEnumConverter() },
     };
 
-    private static readonly HashSet<string> ForbiddenJsonPathSegments = new(
-        StringComparer.Ordinal)
-    {
+    private static readonly string[] ForbiddenJsonPathFragments =
+    [
         "authorization",
         "access_token",
         "refresh_token",
@@ -23,7 +22,7 @@ internal static class ProbeContractExporter
         "password",
         "bearer",
         "secret",
-    };
+    ];
 
     internal static async Task ExportAsync(
         string outputDirectory,
@@ -128,7 +127,7 @@ internal static class ProbeContractExporter
         var segments = normalizedPath.Split(
             ['.', '[', ']'],
             StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Any(segment => ForbiddenJsonPathSegments.Contains(segment))
+        if (ForbiddenJsonPathFragments.Any(normalizedPath.Contains)
             || segments.Any(segment => DeepSeekHostPolicy.SanitizeIdentifier(segment) != segment))
         {
             throw new InvalidOperationException(

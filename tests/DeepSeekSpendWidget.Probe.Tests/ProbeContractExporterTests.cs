@@ -78,6 +78,29 @@ public sealed class ProbeContractExporterTests
         }
     }
 
+    [Theory]
+    [InlineData("$.my_cookie.value")]
+    [InlineData("$.api_key_backup")]
+    public async Task ExportAsync_rejects_sensitive_json_path_fragments(string jsonPath)
+    {
+        var root = CreateTemporaryDirectory();
+        try
+        {
+            var (candidates, assignments) = CreateExportData();
+            assignments[0] = assignments[0] with { JsonPath = jsonPath };
+            var verdict = new ProbeVerdict(true, true, DateTimeOffset.UtcNow);
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => ProbeContractExporter.ExportAsync(root, candidates, assignments, verdict));
+
+            Assert.Contains("unsafe JSON path", exception.Message);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static (List<ResponseCandidate> Candidates, List<MetricAssignment> Assignments)
         CreateExportData(
             decimal inputTokens = 92_480,

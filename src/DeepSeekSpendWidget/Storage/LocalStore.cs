@@ -302,22 +302,30 @@ internal sealed class LocalStore
         if (!File.Exists(_databasePath))
             return;
 
+        var sidecarSuffixes = new[] { "-journal", "-wal", "-shm" };
         var timestamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
-        var corruptPath = $"{_databasePath}.{timestamp}.corrupt";
-        var sequence = 1;
-        while (File.Exists(corruptPath))
+        string corruptPath;
+        do
         {
-            corruptPath = $"{_databasePath}.{timestamp}.{sequence}.corrupt";
-            sequence++;
+            corruptPath = $"{_databasePath}.{timestamp}.{Guid.NewGuid():N}.corrupt";
         }
+        while (File.Exists(corruptPath)
+            || sidecarSuffixes.Any(suffix => File.Exists(corruptPath + suffix)));
 
-        File.Move(_databasePath, corruptPath);
-        foreach (var suffix in new[] { "-journal", "-wal", "-shm" })
+        foreach (var suffix in sidecarSuffixes)
         {
             var sidecarPath = _databasePath + suffix;
             if (File.Exists(sidecarPath))
                 File.Move(sidecarPath, corruptPath + suffix);
         }
+
+        foreach (var suffix in sidecarSuffixes)
+        {
+            if (File.Exists(_databasePath + suffix))
+                throw new IOException("A SQLite sidecar remained in place during recovery.");
+        }
+
+        File.Move(_databasePath, corruptPath);
     }
 
     private SqliteConnection CreateConnection()

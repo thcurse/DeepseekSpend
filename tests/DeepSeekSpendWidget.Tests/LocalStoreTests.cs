@@ -200,6 +200,63 @@ public sealed class LocalStoreTests
             await File.ReadAllBytesAsync(corruptFile, TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task Recovery_isolates_all_sidecars_before_recreating_the_database()
+    {
+        using var directory = new TemporaryDirectory();
+        var databasePath = Path.Combine(directory.Path, "widget.db");
+        var sidecars = new Dictionary<string, byte[]>
+        {
+            ["-journal"] = [0x01],
+            ["-wal"] = [0x02],
+            ["-shm"] = [0x03],
+        };
+        File.WriteAllBytes(databasePath, [0x13, 0x37]);
+        foreach (var (suffix, contents) in sidecars)
+            File.WriteAllBytes(databasePath + suffix, contents);
+        var store = new LocalStore(databasePath);
+
+        MoveCorruptDatabase(store);
+
+        Assert.False(File.Exists(databasePath));
+        Assert.All(sidecars.Keys, suffix => Assert.False(File.Exists(databasePath + suffix)));
+        var corruptPath = Assert.Single(
+            Directory.GetFiles(directory.Path, "widget.db.*.corrupt"),
+            path => path.EndsWith(".corrupt", StringComparison.Ordinal));
+        Assert.Equal(new byte[] { 0x13, 0x37 }, File.ReadAllBytes(corruptPath));
+        foreach (var (suffix, contents) in sidecars)
+            Assert.Equal(contents, File.ReadAllBytes(corruptPath + suffix));
+
+        await store.InitializeAsync(TestContext.Current.CancellationToken);
+        var state = await store.LoadAsync(TestContext.Current.CancellationToken);
+        Assert.Null(state.Snapshot);
+        Assert.Equal(AppSettings.Default, state.Settings);
+    }
+
+    [Fact]
+    public void Recovery_keeps_main_database_when_a_sidecar_cannot_be_moved()
+    {
+        using var directory = new TemporaryDirectory();
+        var databasePath = Path.Combine(directory.Path, "widget.db");
+        File.WriteAllBytes(databasePath, [0x13, 0x37]);
+        File.WriteAllBytes(databasePath + "-journal", [0x01]);
+        File.WriteAllBytes(databasePath + "-wal", [0x02]);
+        File.WriteAllBytes(databasePath + "-shm", [0x03]);
+        var store = new LocalStore(databasePath);
+        using var lockedSidecar = new FileStream(
+            databasePath + "-wal",
+            FileMode.Open,
+            FileAccess.ReadWrite,
+            FileShare.None);
+
+        var exception = Assert.Throws<TargetInvocationException>(() => MoveCorruptDatabase(store));
+
+        Assert.IsType<IOException>(exception.InnerException);
+        Assert.True(File.Exists(databasePath));
+        Assert.True(File.Exists(databasePath + "-wal"));
+        Assert.True(File.Exists(databasePath + "-shm"));
+    }
+
     private static WidgetSnapshot CreateSnapshot(
         string currency,
         decimal currentBalance,
@@ -241,6 +298,15 @@ public sealed class LocalStoreTests
             BindingFlags.NonPublic | BindingFlags.Static);
         Assert.NotNull(method);
         return (bool)method.Invoke(null, [exception])!;
+    }
+
+    private static void MoveCorruptDatabase(LocalStore store)
+    {
+        var method = typeof(LocalStore).GetMethod(
+            "MoveCorruptDatabase",
+            BindingFlags.NonPublic | BindingFlags.Instance);
+        Assert.NotNull(method);
+        method.Invoke(store, null);
     }
 
     private sealed class TemporaryDirectory : IDisposable

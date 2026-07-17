@@ -1,0 +1,158 @@
+using DeepSeekSpendWidget.Probe.Probe;
+using DeepSeekSpendWidget.Services;
+
+namespace DeepSeekSpendWidget.Tests;
+
+public sealed class UsageSnapshotConverterTests
+{
+    private static readonly DateTimeOffset ObservedAt =
+        new(2026, 7, 17, 12, 30, 0, TimeSpan.FromHours(8));
+
+    [Fact]
+    public void Convert_maps_complete_usage_snapshot_to_widget_snapshot()
+    {
+        var result = UsageSnapshotConverter.Convert(CompleteSource(), ObservedAt);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(UsageRefreshFailure.None, result.Failure);
+        Assert.Null(result.ErrorCode);
+        Assert.NotNull(result.Snapshot);
+        Assert.Equal("CNY", result.Snapshot.Currency);
+        Assert.Equal(12.84m, result.Snapshot.CurrentBalance);
+        Assert.Equal(0m, result.Snapshot.TodayCost);
+        Assert.Equal(19.50m, result.Snapshot.MonthCost);
+        Assert.Equal(100m, result.Snapshot.TodayInputTokens);
+        Assert.Equal(20m, result.Snapshot.TodayOutputTokens);
+        Assert.Equal(120m, result.Snapshot.TodayTotalTokens);
+        Assert.Equal(ObservedAt, result.Snapshot.ObservedAt);
+        Assert.Equal("Asia/Shanghai", result.Snapshot.BillingTimeZone);
+    }
+
+    [Theory]
+    [InlineData("CurrentBalance")]
+    [InlineData("TodayCost")]
+    [InlineData("MonthCost")]
+    [InlineData("TodayInputTokens")]
+    [InlineData("TodayOutputTokens")]
+    [InlineData("TodayTotalTokens")]
+    public void Convert_returns_adapter_incompatible_when_required_value_is_missing(
+        string missingField)
+    {
+        var source = CompleteSource() with
+        {
+            CurrentBalance = missingField == "CurrentBalance" ? null : 12.84m,
+            TodayCost = missingField == "TodayCost" ? null : 0m,
+            MonthCost = missingField == "MonthCost" ? null : 19.50m,
+            TodayInputTokens = missingField == "TodayInputTokens" ? null : 100m,
+            TodayOutputTokens = missingField == "TodayOutputTokens" ? null : 20m,
+            TodayTotalTokens = missingField == "TodayTotalTokens" ? null : 120m,
+        };
+
+        AssertAdapterIncompatible(UsageSnapshotConverter.Convert(source, ObservedAt));
+    }
+
+    [Theory]
+    [InlineData("CurrentBalance")]
+    [InlineData("TodayCost")]
+    [InlineData("MonthCost")]
+    [InlineData("TodayInputTokens")]
+    [InlineData("TodayOutputTokens")]
+    [InlineData("TodayTotalTokens")]
+    public void Convert_returns_adapter_incompatible_instead_of_throwing_for_negative_values(
+        string negativeField)
+    {
+        var source = CompleteSource() with
+        {
+            CurrentBalance = negativeField == "CurrentBalance" ? -1m : 12.84m,
+            TodayCost = negativeField == "TodayCost" ? -1m : 0m,
+            MonthCost = negativeField == "MonthCost" ? -1m : 19.50m,
+            TodayInputTokens = negativeField == "TodayInputTokens" ? -1m : 100m,
+            TodayOutputTokens = negativeField == "TodayOutputTokens" ? -1m : 20m,
+            TodayTotalTokens = negativeField == "TodayTotalTokens" ? -1m : 120m,
+        };
+
+        AssertAdapterIncompatible(UsageSnapshotConverter.Convert(source, ObservedAt));
+    }
+
+    [Fact]
+    public void Convert_returns_adapter_incompatible_when_token_arithmetic_is_inconsistent()
+    {
+        var source = CompleteSource() with { TodayTotalTokens = 121m };
+
+        AssertAdapterIncompatible(UsageSnapshotConverter.Convert(source, ObservedAt));
+    }
+
+    [Fact]
+    public void Convert_returns_adapter_incompatible_when_missing_sources_is_non_empty()
+    {
+        var source = CompleteSource() with { MissingSources = ["费用"] };
+
+        AssertAdapterIncompatible(UsageSnapshotConverter.Convert(source, ObservedAt));
+    }
+
+    private static DeepSeekUsageSnapshot CompleteSource() => new(
+        12.84m,
+        0m,
+        19.50m,
+        100m,
+        20m,
+        120m,
+        []);
+
+    private static void AssertAdapterIncompatible(UsageRefreshResult result)
+    {
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Snapshot);
+        Assert.Equal(UsageRefreshFailure.AdapterIncompatible, result.Failure);
+        Assert.Equal("adapter_incompatible", result.ErrorCode);
+    }
+}
+
+public sealed class RefreshNavigationGateTests
+{
+    [Fact]
+    public void Failed_completion_from_previous_navigation_is_ignored()
+    {
+        var gate = new RefreshNavigationGate();
+        gate.ObserveStarting(42);
+
+        Assert.False(gate.IsCurrentFailure(41, isSuccess: false));
+        Assert.True(gate.IsCurrentFailure(42, isSuccess: false));
+        Assert.False(gate.IsCurrentFailure(42, isSuccess: true));
+    }
+}
+
+public sealed class ProductionNavigationPolicyTests
+{
+    [Theory]
+    [InlineData("https://platform.deepseek.com/", true)]
+    [InlineData("https://platform.deepseek.com/usage", true)]
+    [InlineData("https://platform.deepseek.com/sign_in", true)]
+    [InlineData("http://platform.deepseek.com/usage", false)]
+    [InlineData("https://api.deepseek.com/usage", false)]
+    [InlineData("https://deepseek.com/usage", false)]
+    [InlineData("https://platform.deepseek.com.evil.example/usage", false)]
+    public void IsAllowed_requires_https_platform_host(string value, bool expected)
+    {
+        Assert.Equal(expected, ProductionNavigationPolicy.IsAllowed(new Uri(value)));
+    }
+}
+
+public sealed class ProductionResponsePolicyTests
+{
+    [Theory]
+    [InlineData("https://platform.deepseek.com/api/v0/usage", 401, true)]
+    [InlineData("https://platform.deepseek.com/api/v0/usage", 403, true)]
+    [InlineData("https://platform.deepseek.com/api/v0/usage", 200, false)]
+    [InlineData("https://api.deepseek.com/usage", 401, false)]
+    [InlineData("http://platform.deepseek.com/api/v0/usage", 401, false)]
+    public void IsLoginRequired_requires_platform_auth_failure(
+        string value,
+        int statusCode,
+        bool expected)
+    {
+        Assert.Equal(
+            expected,
+            ProductionResponsePolicy.IsLoginRequired(new Uri(value), statusCode));
+    }
+}

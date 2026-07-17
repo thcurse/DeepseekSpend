@@ -2,6 +2,7 @@
 .worktrees/
 work/
 outputs/
+artifacts/
 
 # .NET and Visual Studio
 [Bb]in/

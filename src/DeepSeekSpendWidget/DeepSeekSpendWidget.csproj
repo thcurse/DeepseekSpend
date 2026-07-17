@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <PlatformTarget>x64</PlatformTarget>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.10" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../../tools/DeepSeekSpendWidget.Probe/Probe/ProbeModels.cs" Link="Adapter/ProbeModels.cs" />
+    <Compile Include="../../tools/DeepSeekSpendWidget.Probe/Probe/DeepSeekHostPolicy.cs" Link="Adapter/DeepSeekHostPolicy.cs" />
+    <Compile Include="../../tools/DeepSeekSpendWidget.Probe/Probe/ResponseCapturePolicy.cs" Link="Adapter/ResponseCapturePolicy.cs" />
+    <Compile Include="../../tools/DeepSeekSpendWidget.Probe/Probe/JsonShapeProjector.cs" Link="Adapter/JsonShapeProjector.cs" />
+    <Compile Include="../../tools/DeepSeekSpendWidget.Probe/Probe/WebView2NetworkObserver.cs" Link="Adapter/WebView2NetworkObserver.cs" />
+    <Compile Include="../../tools/DeepSeekSpendWidget.Probe/Probe/WebViewProfilePaths.cs" Link="Adapter/WebViewProfilePaths.cs" />
+    <Compile Include="../../tools/DeepSeekSpendWidget.Probe/Probe/DeepSeekUsageSnapshot.cs" Link="Adapter/DeepSeekUsageSnapshot.cs" />
+    <Compile Include="../../tools/DeepSeekSpendWidget.Probe/Probe/DeepSeekUsageSnapshotAdapter.cs" Link="Adapter/DeepSeekUsageSnapshotAdapter.cs" />
+  </ItemGroup>
+
+</Project>

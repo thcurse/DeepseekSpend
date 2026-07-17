@@ -1,11 +1,12 @@
 using DeepSeekSpendWidget.Models;
+using DeepSeekSpendWidget.Services;
 using Microsoft.Data.Sqlite;
 using System.Globalization;
 using System.IO;
 
 namespace DeepSeekSpendWidget.Storage;
 
-internal sealed class LocalStore
+internal sealed class LocalStore : IWidgetStateStore
 {
     private readonly string _databasePath;
 
@@ -167,6 +168,13 @@ internal sealed class LocalStore
         await command.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
+
+    Task<StoredState> IWidgetStateStore.LoadAsync(CancellationToken cancellationToken) =>
+        LoadAsync(cancellationToken);
+
+    Task IWidgetStateStore.SaveSnapshotAsync(
+        WidgetSnapshot snapshot,
+        CancellationToken cancellationToken) => SaveSnapshotAsync(snapshot, cancellationToken);
 
     internal async Task SaveSettingsAsync(
         AppSettings settings,

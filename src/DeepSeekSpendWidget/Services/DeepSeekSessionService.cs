@@ -5,7 +5,7 @@ using Microsoft.Web.WebView2.Core;
 
 namespace DeepSeekSpendWidget.Services;
 
-internal sealed class DeepSeekSessionService : IAsyncDisposable
+internal sealed class DeepSeekSessionService : IUsageRefreshSource, IAsyncDisposable
 {
     private static readonly TimeSpan DefaultRefreshTimeout = TimeSpan.FromSeconds(10);
 
@@ -99,6 +99,9 @@ internal sealed class DeepSeekSessionService : IAsyncDisposable
             _operationGate.Release();
         }
     }
+
+    Task<UsageRefreshResult> IUsageRefreshSource.RefreshAsync(
+        CancellationToken cancellationToken) => RefreshAsync(cancellationToken);
 
     internal async Task ClearLoginStateAsync(
         CancellationToken cancellationToken = default)

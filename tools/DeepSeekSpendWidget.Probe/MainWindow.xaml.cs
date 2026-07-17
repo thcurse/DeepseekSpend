@@ -45,7 +45,11 @@ public partial class MainWindow : Window
 
     private void OnCandidateCaptured(object? sender, ResponseCandidate candidate)
     {
-        Dispatcher.Invoke(() => _candidates.Add(candidate));
+        Dispatcher.Invoke(() =>
+        {
+            _candidates.Add(candidate);
+            RefreshSnapshot();
+        });
     }
 
     private void HomeButton_Click(object sender, RoutedEventArgs e)
@@ -56,6 +60,7 @@ public partial class MainWindow : Window
     private void StartButton_Click(object sender, RoutedEventArgs e)
     {
         _candidates.Clear();
+        RefreshSnapshot();
         _assignments.Clear();
         UpdateAssignmentSummary();
         _observer?.Start();
@@ -67,6 +72,7 @@ public partial class MainWindow : Window
     private void StopButton_Click(object sender, RoutedEventArgs e)
     {
         _observer?.Stop();
+        RefreshSnapshot();
         StartButton.IsEnabled = true;
         StopButton.IsEnabled = false;
         BrowserStatus.Text = $"捕获已停止，共 {_candidates.Count} 个候选响应。";
@@ -113,6 +119,34 @@ public partial class MainWindow : Window
         {
             ExportStatus.Text = "未通过：" + exception.Message;
         }
+    }
+
+    private void RefreshSnapshot()
+    {
+        var snapshot = DeepSeekUsageSnapshotAdapter.Build(_candidates, DateTimeOffset.UtcNow);
+        BalanceValue.Text = FormatMoney(snapshot.CurrentBalance);
+        TodayCostValue.Text = FormatMoney(snapshot.TodayCost);
+        MonthCostValue.Text = FormatMoney(snapshot.MonthCost);
+        TodayInputTokensValue.Text = FormatTokens(snapshot.TodayInputTokens);
+        TodayOutputTokensValue.Text = FormatTokens(snapshot.TodayOutputTokens);
+        TodayTotalTokensValue.Text = FormatTokens(snapshot.TodayTotalTokens);
+        TokenBubbleTotalValue.Text = TodayTotalTokensValue.Text;
+        SnapshotStatus.Text = snapshot.IsComplete
+            ? "自动汇总完成（CNY，Asia/Shanghai）。"
+            : "仍缺少：" + string.Join("、", snapshot.MissingSources);
+    }
+
+    private static string FormatMoney(decimal? value) =>
+        value is decimal amount ? $"¥{amount:N2}" : "--";
+
+    private static string FormatTokens(decimal? value) =>
+        value is decimal tokens ? $"{tokens:N0}" : "--";
+
+    private void TokenPreviewButton_Click(object sender, RoutedEventArgs e)
+    {
+        TokenDetailsBubble.Visibility = TokenPreviewButton.IsChecked == true
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void UpdateAssignmentSummary()

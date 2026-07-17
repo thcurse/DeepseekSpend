@@ -30,6 +30,57 @@
         <TextBlock Margin="0,6,0,12" TextWrapping="Wrap"
                    Text="登录后从官方页面进入用量信息。开始捕获只读取 DeepSeek HTTPS JSON 响应，不读取请求头或 Cookie。" />
 
+        <Border Padding="10" Margin="0,0,0,10" CornerRadius="8" BorderBrush="#D8DEE9" BorderThickness="1" Background="#F8FAFC">
+          <StackPanel>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0">
+                <TextBlock Text="总可用余额" Foreground="#64748B" />
+                <TextBlock x:Name="BalanceValue" Margin="0,4,0,0" FontSize="17" FontWeight="SemiBold" Text="--" />
+              </StackPanel>
+              <StackPanel Grid.Column="1">
+                <TextBlock Text="今日消费" Foreground="#64748B" />
+                <TextBlock x:Name="TodayCostValue" Margin="0,4,0,0" FontSize="17" FontWeight="SemiBold" Text="--" />
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <TextBlock Text="本月消费" Foreground="#64748B" />
+                <TextBlock x:Name="MonthCostValue" Margin="0,4,0,0" FontSize="17" FontWeight="SemiBold" Text="--" />
+              </StackPanel>
+              <ToggleButton x:Name="TokenPreviewButton" Grid.Column="3" Padding="6,2" HorizontalContentAlignment="Left"
+                            Background="Transparent" BorderThickness="0" Click="TokenPreviewButton_Click">
+                <StackPanel>
+                  <TextBlock Text="今日总 Token" Foreground="#64748B" />
+                  <TextBlock x:Name="TodayTotalTokensValue" Margin="0,4,0,0" FontSize="17" FontWeight="SemiBold" Text="--" />
+                </StackPanel>
+              </ToggleButton>
+            </Grid>
+            <Border x:Name="TokenDetailsBubble" Visibility="Collapsed" Margin="0,10,0,0" Padding="8"
+                    CornerRadius="6" Background="White" BorderBrush="#CBD5E1" BorderThickness="1">
+              <UniformGrid Columns="3">
+                <StackPanel>
+                  <TextBlock Text="输入 Token" Foreground="#64748B" />
+                  <TextBlock x:Name="TodayInputTokensValue" FontWeight="SemiBold" Text="--" />
+                </StackPanel>
+                <StackPanel>
+                  <TextBlock Text="输出 Token" Foreground="#64748B" />
+                  <TextBlock x:Name="TodayOutputTokensValue" FontWeight="SemiBold" Text="--" />
+                </StackPanel>
+                <StackPanel>
+                  <TextBlock Text="总 Token" Foreground="#64748B" />
+                  <TextBlock x:Name="TokenBubbleTotalValue" FontWeight="SemiBold" Text="--" />
+                </StackPanel>
+              </UniformGrid>
+            </Border>
+            <TextBlock x:Name="SnapshotStatus" Margin="0,8,0,0" Foreground="#64748B"
+                       Text="等待捕获钱包、费用和 Token 响应。" TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+
         <WrapPanel Margin="0,0,0,10">
           <Button x:Name="StartButton" Content="开始捕获" Padding="12,6" Click="StartButton_Click" IsEnabled="False" />
           <Button x:Name="StopButton" Content="停止捕获" Padding="12,6" Margin="8,0,0,0" Click="StopButton_Click" IsEnabled="False" />

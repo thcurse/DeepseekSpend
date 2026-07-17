@@ -138,6 +138,7 @@ internal static class JsonShapeProjector
                 break;
 
             case JsonValueKind.String:
+                context.TryAddNumericString(element.GetString(), jsonPath);
                 writer.WriteStringValue("<redacted>");
                 break;
 
@@ -202,6 +203,10 @@ internal static class JsonShapeProjector
             case JsonValueKind.Number:
                 context.TryAddNumeric(element, jsonPath);
                 break;
+
+            case JsonValueKind.String:
+                context.TryAddNumericString(element.GetString(), jsonPath);
+                break;
         }
     }
 
@@ -261,6 +266,23 @@ internal static class JsonShapeProjector
             decimalCoefficient *= BigInteger.Pow(10, decimalExponent - rawExponent);
 
         return rawCoefficient == decimalCoefficient;
+    }
+
+    private static bool TryGetExactDecimalString(string? rawValue, out decimal value)
+    {
+        value = default;
+        if (string.IsNullOrWhiteSpace(rawValue) || rawValue.Length > 128)
+            return false;
+        try
+        {
+            using var document = JsonDocument.Parse(rawValue);
+            return document.RootElement.ValueKind == JsonValueKind.Number
+                && TryGetExactDecimal(document.RootElement, out value);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static bool TryParseExactNumber(
@@ -325,6 +347,14 @@ internal static class JsonShapeProjector
             else
                 UnsupportedNumericLeaves.Add(
                     new UnsupportedNumericLeaf(jsonPath, "Not exactly representable as a decimal."));
+        }
+
+        internal void TryAddNumericString(string? rawValue, string jsonPath)
+        {
+            if (NumericCandidateCount >= MaxNumericLeaves
+                || !TryGetExactDecimalString(rawValue, out var value))
+                return;
+            NumericLeaves.Add(new NumericLeaf(jsonPath, value));
         }
     }
 }

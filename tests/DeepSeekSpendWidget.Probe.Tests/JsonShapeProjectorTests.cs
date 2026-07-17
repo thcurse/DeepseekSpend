@@ -33,6 +33,29 @@ public sealed class JsonShapeProjectorTests
     }
 
     [Fact]
+    public void Project_keeps_exact_decimal_strings_in_memory_but_redacts_them_on_disk()
+    {
+        using var document = JsonDocument.Parse("""
+        {
+          "balance": "12.83",
+          "cost": "0.0105",
+          "label": "CNY"
+        }
+        """);
+
+        var projection = JsonShapeProjector.Project(document.RootElement);
+
+        Assert.Contains(projection.NumericLeaves,
+            leaf => leaf.JsonPath == "$.balance" && leaf.Value == 12.83m);
+        Assert.Contains(projection.NumericLeaves,
+            leaf => leaf.JsonPath == "$.cost" && leaf.Value == 0.0105m);
+        Assert.DoesNotContain("12.83", projection.SanitizedJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("0.0105", projection.SanitizedJson, StringComparison.Ordinal);
+        Assert.Contains("\"balance\": \"<redacted>\"", projection.SanitizedJson);
+        Assert.DoesNotContain(projection.NumericLeaves, leaf => leaf.JsonPath == "$.label");
+    }
+
+    [Fact]
     public void Project_limits_array_shape_to_three_items()
     {
         using var document = JsonDocument.Parse("[1,2,3,4,5]");

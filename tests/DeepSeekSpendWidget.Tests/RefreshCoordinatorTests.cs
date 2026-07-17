@@ -325,6 +325,61 @@ public sealed class RefreshCoordinatorTests
             await coordinator.DisposeAsync();
     }
 
+    [Theory]
+    [InlineData("LoginRequired")]
+    [InlineData("AdapterIncompatible")]
+    public async Task Periodic_loop_waits_for_manual_pump_started_during_old_pump_exit(
+        string failureName)
+    {
+        var oldPumpExitEntered = NewSignal();
+        var releaseOldPumpExit = NewSignal();
+        var manualStarted = NewSignal();
+        var releaseManual = NewSignal();
+        var exitCount = 0;
+        var callCount = 0;
+        var failure = Enum.Parse<UsageRefreshFailure>(failureName);
+        var source = new FakeSource(async cancellationToken =>
+        {
+            callCount++;
+            if (callCount == 1)
+                return UsageRefreshResult.Failed(UsageRefreshFailure.Network);
+            manualStarted.TrySetResult();
+            await releaseManual.Task.WaitAsync(cancellationToken);
+            return UsageRefreshResult.Failed(failure);
+        });
+        var delay = new FakeDelay();
+        var coordinator = new RefreshCoordinator(
+            source,
+            new FakeStore(),
+            delay,
+            async () =>
+            {
+                if (Interlocked.Increment(ref exitCount) != 1)
+                    return;
+                oldPumpExitEntered.TrySetResult();
+                await releaseOldPumpExit.Task;
+            });
+        await coordinator.InitializeAsync(TestContext.Current.CancellationToken);
+        coordinator.Start();
+        await oldPumpExitEntered.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+        var manual = coordinator.RefreshNowAsync(TestContext.Current.CancellationToken);
+        await manualStarted.Task.WaitAsync(TestContext.Current.CancellationToken);
+        releaseOldPumpExit.TrySetResult();
+        await Task.Delay(150, TestContext.Current.CancellationToken);
+        var delaysBeforeManualCompleted = delay.Requests.Select(request => request.Delay).ToArray();
+        releaseManual.TrySetResult();
+        await manual;
+        await delay.WaitForCountAsync(1);
+        var firstDelay = delay.Requests[0].Delay;
+        var refreshCount = source.CallCount;
+        await coordinator.DisposeAsync();
+
+        Assert.Empty(delaysBeforeManualCompleted);
+        Assert.Equal(Timeout.InfiniteTimeSpan, firstDelay);
+        Assert.Equal(2, refreshCount);
+    }
+
     private static RefreshCoordinator Coordinator(
         IUsageRefreshSource source,
         IWidgetStateStore store,

@@ -157,19 +157,31 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
             while (true)
             {
                 _lifetime.Token.ThrowIfCancellationRequested();
-                CancellationTokenSource delayCancellation;
-                TimeSpan nextDelay;
+                Task? activeRefresh;
+                CancellationTokenSource? delayCancellation = null;
+                TimeSpan nextDelay = default;
                 lock (_sync)
                 {
-                    nextDelay = _nextAutomaticDelay;
-                    delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-                        _lifetime.Token);
-                    _activeDelayCancellation = delayCancellation;
+                    activeRefresh = _refreshPump?.Task;
+                    if (activeRefresh is null)
+                    {
+                        nextDelay = _nextAutomaticDelay;
+                        delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                            _lifetime.Token);
+                        _activeDelayCancellation = delayCancellation;
+                    }
                 }
 
+                if (activeRefresh is not null)
+                {
+                    await activeRefresh;
+                    continue;
+                }
+
+                var registeredDelay = delayCancellation!;
                 try
                 {
-                    await _delay.DelayAsync(nextDelay, delayCancellation.Token);
+                    await _delay.DelayAsync(nextDelay, registeredDelay.Token);
                 }
                 catch (OperationCanceledException) when (!_lifetime.IsCancellationRequested)
                 {
@@ -184,10 +196,10 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
                 {
                     lock (_sync)
                     {
-                        if (ReferenceEquals(_activeDelayCancellation, delayCancellation))
+                        if (ReferenceEquals(_activeDelayCancellation, registeredDelay))
                             _activeDelayCancellation = null;
                     }
-                    delayCancellation.Dispose();
+                    registeredDelay.Dispose();
                 }
 
                 await RequestRefreshForLoopAsync();

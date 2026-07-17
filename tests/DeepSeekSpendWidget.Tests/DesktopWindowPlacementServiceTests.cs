@@ -5,7 +5,7 @@ namespace DeepSeekSpendWidget.Tests;
 public sealed class DesktopWindowPlacementServiceTests
 {
     [Fact]
-    public void Topmost_detaches_window_and_enables_topmost()
+    public void Initial_topmost_does_not_reparent_and_enables_topmost()
     {
         var host = new FakeDesktopWindowHost();
         var api = new FakeDesktopWindowApi { WorkerWindow = new IntPtr(42) };
@@ -13,8 +13,26 @@ public sealed class DesktopWindowPlacementServiceTests
 
         service.Apply(isTopmost: true);
 
-        Assert.Equal([IntPtr.Zero], api.ParentAttempts);
+        Assert.Empty(api.ParentAttempts);
         Assert.True(host.Topmost);
+    }
+
+    [Fact]
+    public void Switching_modes_is_rejected_before_reparenting_the_same_window()
+    {
+        var host = new FakeDesktopWindowHost();
+        var worker = new IntPtr(42);
+        var api = new FakeDesktopWindowApi { WorkerWindow = worker };
+        using var service = new DesktopWindowPlacementService(host, api);
+
+        service.Apply(isTopmost: false);
+
+        var exception = Assert.Throws<InvalidOperationException>(
+            () => service.Apply(isTopmost: true));
+
+        Assert.Contains("new window", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([worker], api.ParentAttempts);
+        Assert.False(host.Topmost);
     }
 
     [Fact]

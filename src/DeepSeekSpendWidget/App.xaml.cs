@@ -60,9 +60,18 @@ public partial class App : System.Windows.Application
     protected override void OnExit(ExitEventArgs e)
     {
         TryDispose(_tray);
+        if (_placement is not null)
+            _placement.PlacementInvalidated -= OnPlacementInvalidated;
         TryDispose(_placement);
-        TryDispose(_singleInstanceGuard);
-        base.OnExit(e);
+        try
+        {
+            base.OnExit(e);
+        }
+        finally
+        {
+            TryDispose(_singleInstanceGuard);
+            _singleInstanceGuard = null;
+        }
     }
 
     private async Task InitializeApplicationAsync()
@@ -84,6 +93,7 @@ public partial class App : System.Windows.Application
 
         _ = new WindowInteropHelper(_widgetWindow).EnsureHandle();
         _placement = new DesktopWindowPlacementService(_widgetWindow);
+        _placement.PlacementInvalidated += OnPlacementInvalidated;
         _placement.Apply(_settings.IsTopmost);
 
         _autostart = new AutostartService(GetExecutablePath());
@@ -272,6 +282,8 @@ public partial class App : System.Windows.Application
 
         TryDispose(_tray);
         _tray = null;
+        if (_placement is not null)
+            _placement.PlacementInvalidated -= OnPlacementInvalidated;
         TryDispose(_placement);
         _placement = null;
 
@@ -285,9 +297,6 @@ public partial class App : System.Windows.Application
             {
             }
         }
-
-        TryDispose(_singleInstanceGuard);
-        _singleInstanceGuard = null;
 
         try
         {
@@ -345,6 +354,32 @@ public partial class App : System.Windows.Application
         try
         {
             _placement.Apply(_settings.IsTopmost);
+        }
+        catch
+        {
+        }
+    }
+
+    private void OnPlacementInvalidated(object? sender, EventArgs e) =>
+        PostToDispatcher(ReapplyPlacementAndPosition);
+
+    private void ReapplyPlacementAndPosition()
+    {
+        if (_exiting
+            || _placement is null
+            || _widgetWindow is null
+            || _settings is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _widgetWindow.ApplyPosition(_settings, SystemParameters.WorkArea);
+            _placement.Apply(_settings.IsTopmost);
+            _settings.Left = _widgetWindow.Left;
+            _settings.Top = _widgetWindow.Top;
+            _ = QueueSettingsSave();
         }
         catch
         {

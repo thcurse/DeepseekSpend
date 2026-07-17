@@ -13,7 +13,7 @@ public sealed class DesktopWindowPlacementServiceTests
 
         service.Apply(isTopmost: true);
 
-        Assert.Equal([IntPtr.Zero], api.Parents);
+        Assert.Equal([IntPtr.Zero], api.ParentAttempts);
         Assert.True(host.Topmost);
     }
 
@@ -27,7 +27,7 @@ public sealed class DesktopWindowPlacementServiceTests
 
         service.Apply(isTopmost: false);
 
-        Assert.Equal([worker], api.Parents);
+        Assert.Equal([worker], api.ParentAttempts);
         Assert.False(host.Topmost);
     }
 
@@ -42,7 +42,73 @@ public sealed class DesktopWindowPlacementServiceTests
 
         Assert.Null(exception);
         Assert.Equal(1, api.FindExistingWorkerWindowCount);
-        Assert.Equal([IntPtr.Zero], api.Parents);
+        Assert.Equal([IntPtr.Zero], api.ParentAttempts);
+        Assert.False(host.Topmost);
+    }
+
+    [Fact]
+    public void Invalid_WorkerW_is_not_used_and_falls_back_to_normal_window()
+    {
+        var host = new FakeDesktopWindowHost { Topmost = true };
+        var worker = new IntPtr(42);
+        var api = new FakeDesktopWindowApi { WorkerWindow = worker };
+        api.InvalidWindows.Add(worker);
+        using var service = new DesktopWindowPlacementService(host, api);
+
+        service.Apply(isTopmost: false);
+
+        Assert.Contains(worker, api.WindowValidityChecks);
+        Assert.Equal([IntPtr.Zero], api.ParentAttempts);
+        Assert.False(host.Topmost);
+    }
+
+    [Fact]
+    public void Failed_attach_explicitly_detaches_to_normal_window()
+    {
+        var host = new FakeDesktopWindowHost { Topmost = true };
+        var worker = new IntPtr(42);
+        var api = new FakeDesktopWindowApi { WorkerWindow = worker };
+        api.ParentResults.Enqueue(false);
+        api.ParentResults.Enqueue(true);
+        using var service = new DesktopWindowPlacementService(host, api);
+
+        service.Apply(isTopmost: false);
+
+        Assert.Equal([worker, IntPtr.Zero], api.ParentAttempts);
+        Assert.False(host.Topmost);
+    }
+
+    [Fact]
+    public void Failed_fallback_is_not_cached_and_is_retried()
+    {
+        var host = new FakeDesktopWindowHost();
+        var worker = new IntPtr(42);
+        var api = new FakeDesktopWindowApi { WorkerWindow = worker };
+        api.ParentResults.Enqueue(false);
+        api.ParentResults.Enqueue(false);
+        api.ParentResults.Enqueue(false);
+        api.ParentResults.Enqueue(true);
+        using var service = new DesktopWindowPlacementService(host, api);
+
+        service.Apply(isTopmost: false);
+        service.Apply(isTopmost: false);
+
+        Assert.Equal(
+            [worker, IntPtr.Zero, worker, IntPtr.Zero],
+            api.ParentAttempts);
+    }
+
+    [Fact]
+    public void Invalid_widget_handle_never_calls_SetParent()
+    {
+        var host = new FakeDesktopWindowHost();
+        var api = new FakeDesktopWindowApi { WorkerWindow = new IntPtr(42) };
+        api.InvalidWindows.Add(host.Handle);
+        using var service = new DesktopWindowPlacementService(host, api);
+
+        service.Apply(isTopmost: false);
+
+        Assert.Empty(api.ParentAttempts);
         Assert.False(host.Topmost);
     }
 
@@ -57,7 +123,7 @@ public sealed class DesktopWindowPlacementServiceTests
         service.Apply(isTopmost: false);
         service.Apply(isTopmost: false);
 
-        Assert.Equal([worker], api.Parents);
+        Assert.Equal([worker], api.ParentAttempts);
         Assert.Equal(1, host.TopmostSetCount);
     }
 
@@ -74,8 +140,43 @@ public sealed class DesktopWindowPlacementServiceTests
         service.Dispose();
         service.Dispose();
 
-        Assert.Equal([worker, IntPtr.Zero], api.Parents);
+        Assert.Equal([worker, IntPtr.Zero], api.ParentAttempts);
         Assert.False(host.Topmost);
+    }
+
+    [Fact]
+    public void Placement_invalidation_is_forwarded_until_service_is_disposed()
+    {
+        var host = new FakeDesktopWindowHost();
+        var api = new FakeDesktopWindowApi();
+        var eventSource = new FakeDesktopPlacementEventSource();
+        var service = new DesktopWindowPlacementService(host, api, eventSource);
+        var invalidationCount = 0;
+        service.PlacementInvalidated += (_, _) => invalidationCount++;
+
+        eventSource.RaiseInvalidated();
+        service.Dispose();
+        eventSource.RaiseInvalidated();
+
+        Assert.Equal(1, invalidationCount);
+        Assert.Equal(0, eventSource.SubscriberCount);
+        Assert.True(eventSource.IsDisposed);
+    }
+
+    [Fact]
+    public void Placement_invalidation_discards_cached_parent_before_next_apply()
+    {
+        var host = new FakeDesktopWindowHost();
+        var worker = new IntPtr(42);
+        var api = new FakeDesktopWindowApi { WorkerWindow = worker };
+        var eventSource = new FakeDesktopPlacementEventSource();
+        using var service = new DesktopWindowPlacementService(host, api, eventSource);
+
+        service.Apply(isTopmost: false);
+        eventSource.RaiseInvalidated();
+        service.Apply(isTopmost: false);
+
+        Assert.Equal([worker, worker], api.ParentAttempts);
     }
 
     private sealed class FakeDesktopWindowHost : IDesktopWindowHost
@@ -101,7 +202,13 @@ public sealed class DesktopWindowPlacementServiceTests
     {
         internal IntPtr WorkerWindow { get; set; }
 
-        internal List<IntPtr> Parents { get; } = [];
+        internal List<IntPtr> ParentAttempts { get; } = [];
+
+        internal List<IntPtr> WindowValidityChecks { get; } = [];
+
+        internal HashSet<IntPtr> InvalidWindows { get; } = [];
+
+        internal Queue<bool> ParentResults { get; } = [];
 
         internal int FindExistingWorkerWindowCount { get; private set; }
 
@@ -111,10 +218,40 @@ public sealed class DesktopWindowPlacementServiceTests
             return WorkerWindow;
         }
 
-        public void SetParent(IntPtr childWindow, IntPtr parentWindow)
+        public bool IsWindow(IntPtr window)
+        {
+            WindowValidityChecks.Add(window);
+            return window != IntPtr.Zero && !InvalidWindows.Contains(window);
+        }
+
+        public bool TrySetParent(IntPtr childWindow, IntPtr parentWindow)
         {
             Assert.Equal(new IntPtr(7), childWindow);
-            Parents.Add(parentWindow);
+            ParentAttempts.Add(parentWindow);
+            return ParentResults.TryDequeue(out var result) ? result : true;
+        }
+    }
+
+    private sealed class FakeDesktopPlacementEventSource : IDesktopPlacementEventSource
+    {
+        private EventHandler? _invalidated;
+
+        public event EventHandler? Invalidated
+        {
+            add => _invalidated += value;
+            remove => _invalidated -= value;
+        }
+
+        internal int SubscriberCount => _invalidated?.GetInvocationList().Length ?? 0;
+
+        internal bool IsDisposed { get; private set; }
+
+        internal void RaiseInvalidated() => _invalidated?.Invoke(this, EventArgs.Empty);
+
+        public void Dispose()
+        {
+            IsDisposed = true;
+            _invalidated = null;
         }
     }
 }

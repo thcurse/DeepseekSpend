@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
@@ -16,44 +17,78 @@ internal interface IDesktopWindowApi
 {
     IntPtr FindExistingWorkerWindow();
 
-    void SetParent(IntPtr childWindow, IntPtr parentWindow);
+    bool IsWindow(IntPtr window);
+
+    bool TrySetParent(IntPtr childWindow, IntPtr parentWindow);
+}
+
+internal interface IDesktopPlacementEventSource : IDisposable
+{
+    event EventHandler? Invalidated;
 }
 
 internal sealed class DesktopWindowPlacementService : IDisposable
 {
     private readonly IDesktopWindowHost _host;
     private readonly IDesktopWindowApi _api;
+    private readonly IDesktopPlacementEventSource _eventSource;
     private bool _hasApplied;
+    private bool _hasKnownParent;
     private bool _isTopmost;
     private IntPtr _parent;
+    private volatile bool _parentInvalidated;
     private bool _disposed;
 
     internal DesktopWindowPlacementService(Window window)
-        : this(new WpfDesktopWindowHost(window), new DesktopWindowApi())
+        : this(
+            new WpfDesktopWindowHost(window),
+            new DesktopWindowApi(),
+            new DesktopPlacementEventSource(window))
     {
     }
 
     internal DesktopWindowPlacementService(
         IDesktopWindowHost host,
-        IDesktopWindowApi api)
+        IDesktopWindowApi api,
+        IDesktopPlacementEventSource? eventSource = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _api = api ?? throw new ArgumentNullException(nameof(api));
+        _eventSource = eventSource ?? new NullDesktopPlacementEventSource();
+        _eventSource.Invalidated += OnPlacementInvalidated;
     }
+
+    internal event EventHandler? PlacementInvalidated;
 
     internal void Apply(bool isTopmost)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var desiredParent = isTopmost
-            ? IntPtr.Zero
-            : _api.FindExistingWorkerWindow();
-        if (!_hasApplied || _parent != desiredParent)
-            _api.SetParent(_host.Handle, desiredParent);
+        if (_parentInvalidated)
+        {
+            _hasKnownParent = false;
+            _parentInvalidated = false;
+        }
+
+        var childWindow = _host.Handle;
+        var childIsValid = childWindow != IntPtr.Zero && _api.IsWindow(childWindow);
+        if (isTopmost)
+        {
+            if (childIsValid && (!_hasKnownParent || _parent != IntPtr.Zero))
+                TryCacheParent(childWindow, IntPtr.Zero);
+        }
+        else if (!childIsValid)
+        {
+            _hasKnownParent = false;
+        }
+        else
+        {
+            ApplyDesktopParent(childWindow);
+        }
+
         if (!_hasApplied || _isTopmost != isTopmost)
             _host.Topmost = isTopmost;
 
-        _parent = desiredParent;
         _isTopmost = isTopmost;
         _hasApplied = true;
     }
@@ -64,13 +99,83 @@ internal sealed class DesktopWindowPlacementService : IDisposable
             return;
         _disposed = true;
 
-        if (_hasApplied && _parent != IntPtr.Zero)
-            _api.SetParent(_host.Handle, IntPtr.Zero);
+        _eventSource.Invalidated -= OnPlacementInvalidated;
+        _eventSource.Dispose();
+        PlacementInvalidated = null;
+
+        var childWindow = _host.Handle;
+        if (_hasKnownParent
+            && _parent != IntPtr.Zero
+            && childWindow != IntPtr.Zero
+            && _api.IsWindow(childWindow))
+        {
+            _ = _api.TrySetParent(childWindow, IntPtr.Zero);
+        }
         if (_hasApplied && _isTopmost)
             _host.Topmost = false;
 
+        _hasKnownParent = false;
         _parent = IntPtr.Zero;
         _isTopmost = false;
+    }
+
+    private void ApplyDesktopParent(IntPtr childWindow)
+    {
+        var workerWindow = _api.FindExistingWorkerWindow();
+        if (workerWindow == IntPtr.Zero || !_api.IsWindow(workerWindow))
+        {
+            EnsureNormalParent(childWindow, force: false);
+            return;
+        }
+
+        if (_hasKnownParent && _parent == workerWindow)
+            return;
+
+        if (!TryCacheParent(childWindow, workerWindow))
+            EnsureNormalParent(childWindow, force: true);
+    }
+
+    private void EnsureNormalParent(IntPtr childWindow, bool force)
+    {
+        if (!force && _hasKnownParent && _parent == IntPtr.Zero)
+            return;
+
+        TryCacheParent(childWindow, IntPtr.Zero);
+    }
+
+    private bool TryCacheParent(IntPtr childWindow, IntPtr parentWindow)
+    {
+        if (!_api.TrySetParent(childWindow, parentWindow))
+        {
+            _hasKnownParent = false;
+            return false;
+        }
+
+        _parent = parentWindow;
+        _hasKnownParent = true;
+        return true;
+    }
+
+    private void OnPlacementInvalidated(object? sender, EventArgs e)
+    {
+        if (_disposed)
+            return;
+
+        _parentInvalidated = true;
+        var handlers = PlacementInvalidated;
+        if (handlers is null)
+            return;
+
+        foreach (EventHandler handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                handler(this, EventArgs.Empty);
+            }
+            catch
+            {
+            }
+        }
     }
 
     private sealed class WpfDesktopWindowHost : IDesktopWindowHost
@@ -123,9 +228,14 @@ internal sealed class DesktopWindowPlacementService : IDisposable
             return worker != IntPtr.Zero ? worker : existingWorker;
         }
 
-        public void SetParent(IntPtr childWindow, IntPtr parentWindow)
+        public bool IsWindow(IntPtr window) => NativeMethods.IsWindow(window);
+
+        public bool TrySetParent(IntPtr childWindow, IntPtr parentWindow)
         {
-            _ = NativeMethods.SetParent(childWindow, parentWindow);
+            Marshal.SetLastPInvokeError(0);
+            var previousParent = NativeMethods.SetParent(childWindow, parentWindow);
+            var error = Marshal.GetLastPInvokeError();
+            return previousParent != IntPtr.Zero || error == 0;
         }
 
         private static bool IsWorkerWindow(IntPtr window)
@@ -133,6 +243,75 @@ internal sealed class DesktopWindowPlacementService : IDisposable
             var className = new StringBuilder(64);
             return NativeMethods.GetClassName(window, className, className.Capacity) > 0
                 && string.Equals(className.ToString(), "WorkerW", StringComparison.Ordinal);
+        }
+    }
+
+    private sealed class DesktopPlacementEventSource : IDesktopPlacementEventSource
+    {
+        private readonly HwndSource? _source;
+        private readonly HwndSourceHook _hook;
+        private readonly int _taskbarCreatedMessage;
+        private bool _disposed;
+
+        internal DesktopPlacementEventSource(Window window)
+        {
+            ArgumentNullException.ThrowIfNull(window);
+            var handle = new WindowInteropHelper(window).Handle;
+            _source = handle == IntPtr.Zero ? null : HwndSource.FromHwnd(handle);
+            _hook = OnWindowMessage;
+            _taskbarCreatedMessage = unchecked((int)NativeMethods.RegisterWindowMessage(
+                "TaskbarCreated"));
+            _source?.AddHook(_hook);
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        }
+
+        public event EventHandler? Invalidated;
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+
+            SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            _source?.RemoveHook(_hook);
+            Invalidated = null;
+        }
+
+        private IntPtr OnWindowMessage(
+            IntPtr window,
+            int message,
+            IntPtr wParam,
+            IntPtr lParam,
+            ref bool handled)
+        {
+            if (!_disposed
+                && _taskbarCreatedMessage != 0
+                && message == _taskbarCreatedMessage)
+            {
+                Invalidated?.Invoke(this, EventArgs.Empty);
+            }
+
+            return IntPtr.Zero;
+        }
+
+        private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+        {
+            if (!_disposed)
+                Invalidated?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private sealed class NullDesktopPlacementEventSource : IDesktopPlacementEventSource
+    {
+        public event EventHandler? Invalidated
+        {
+            add { }
+            remove { }
+        }
+
+        public void Dispose()
+        {
         }
     }
 
@@ -155,6 +334,13 @@ internal sealed class DesktopWindowPlacementService : IDisposable
 
         [DllImport("user32.dll", EntryPoint = "SetParent", SetLastError = true)]
         internal static extern IntPtr SetParent(IntPtr child, IntPtr newParent);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool IsWindow(IntPtr window);
+
+        [DllImport("user32.dll", EntryPoint = "RegisterWindowMessageW", CharSet = CharSet.Unicode)]
+        internal static extern uint RegisterWindowMessage(string message);
 
         [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode)]
         internal static extern int GetClassName(

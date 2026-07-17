@@ -14,7 +14,7 @@ internal interface IDesktopWindowHost
 
 internal interface IDesktopWindowApi
 {
-    IntPtr FindWorkerWindow();
+    IntPtr FindExistingWorkerWindow();
 
     void SetParent(IntPtr childWindow, IntPtr parentWindow);
 }
@@ -45,7 +45,9 @@ internal sealed class DesktopWindowPlacementService : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var desiredParent = isTopmost ? IntPtr.Zero : _api.FindWorkerWindow();
+        var desiredParent = isTopmost
+            ? IntPtr.Zero
+            : _api.FindExistingWorkerWindow();
         if (!_hasApplied || _parent != desiredParent)
             _api.SetParent(_host.Handle, desiredParent);
         if (!_hasApplied || _isTopmost != isTopmost)
@@ -91,26 +93,15 @@ internal sealed class DesktopWindowPlacementService : IDisposable
 
     private sealed class DesktopWindowApi : IDesktopWindowApi
     {
-        private const uint SpawnWorkerMessage = 0x052C;
-
-        public IntPtr FindWorkerWindow()
+        public IntPtr FindExistingWorkerWindow()
         {
-            var progman = NativeMethods.FindWindow("Progman", null);
-            if (progman != IntPtr.Zero)
-            {
-                _ = NativeMethods.SendMessageTimeout(
-                    progman,
-                    SpawnWorkerMessage,
-                    IntPtr.Zero,
-                    IntPtr.Zero,
-                    SendMessageTimeoutFlags.Normal,
-                    1000,
-                    out _);
-            }
-
             var worker = IntPtr.Zero;
+            var existingWorker = IntPtr.Zero;
             _ = NativeMethods.EnumWindows((topLevelWindow, _) =>
             {
+                if (existingWorker == IntPtr.Zero && IsWorkerWindow(topLevelWindow))
+                    existingWorker = topLevelWindow;
+
                 var shellView = NativeMethods.FindWindowEx(
                     topLevelWindow,
                     IntPtr.Zero,
@@ -129,7 +120,7 @@ internal sealed class DesktopWindowPlacementService : IDisposable
                 return worker == IntPtr.Zero;
             }, IntPtr.Zero);
 
-            return worker;
+            return worker != IntPtr.Zero ? worker : existingWorker;
         }
 
         public void SetParent(IntPtr childWindow, IntPtr parentWindow)
@@ -145,18 +136,9 @@ internal sealed class DesktopWindowPlacementService : IDisposable
         }
     }
 
-    [Flags]
-    private enum SendMessageTimeoutFlags : uint
-    {
-        Normal = 0,
-    }
-
     private static class NativeMethods
     {
         internal delegate bool EnumWindowsProc(IntPtr window, IntPtr parameter);
-
-        [DllImport("user32.dll", EntryPoint = "FindWindowW", CharSet = CharSet.Unicode)]
-        internal static extern IntPtr FindWindow(string className, string? windowName);
 
         [DllImport("user32.dll", EntryPoint = "FindWindowExW", CharSet = CharSet.Unicode)]
         internal static extern IntPtr FindWindowEx(
@@ -173,16 +155,6 @@ internal sealed class DesktopWindowPlacementService : IDisposable
 
         [DllImport("user32.dll", EntryPoint = "SetParent", SetLastError = true)]
         internal static extern IntPtr SetParent(IntPtr child, IntPtr newParent);
-
-        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", SetLastError = true)]
-        internal static extern IntPtr SendMessageTimeout(
-            IntPtr window,
-            uint message,
-            IntPtr wParam,
-            IntPtr lParam,
-            SendMessageTimeoutFlags flags,
-            uint timeout,
-            out IntPtr result);
 
         [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode)]
         internal static extern int GetClassName(

@@ -41,6 +41,7 @@ public sealed class DesktopWindowPlacementServiceTests
         var exception = Record.Exception(() => service.Apply(isTopmost: false));
 
         Assert.Null(exception);
+        Assert.Equal(1, api.FindExistingWorkerWindowCount);
         Assert.Equal([IntPtr.Zero], api.Parents);
         Assert.False(host.Topmost);
     }
@@ -102,7 +103,13 @@ public sealed class DesktopWindowPlacementServiceTests
 
         internal List<IntPtr> Parents { get; } = [];
 
-        public IntPtr FindWorkerWindow() => WorkerWindow;
+        internal int FindExistingWorkerWindowCount { get; private set; }
+
+        public IntPtr FindExistingWorkerWindow()
+        {
+            FindExistingWorkerWindowCount++;
+            return WorkerWindow;
+        }
 
         public void SetParent(IntPtr childWindow, IntPtr parentWindow)
         {

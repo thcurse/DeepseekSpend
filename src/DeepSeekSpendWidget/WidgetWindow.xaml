@@ -1,0 +1,264 @@
+<Window x:Class="DeepSeekSpendWidget.WidgetWindow"
+        x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="620"
+        Height="118"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        SizeToContent="Manual"
+        WindowStartupLocation="Manual"
+        FontFamily="Segoe UI"
+        PreviewMouseLeftButtonDown="OnWindowPreviewMouseLeftButtonDown"
+        Deactivated="OnWindowDeactivated"
+        SourceInitialized="OnSourceInitialized">
+  <Window.Resources>
+    <Style x:Key="MetricLabelStyle" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#9EADBF" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+    </Style>
+    <Style x:Key="MetricValueStyle" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#F5F8FC" />
+      <Setter Property="FontSize" Value="20" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style x:Key="PopupLabelStyle" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#95A5B9" />
+      <Setter Property="FontSize" Value="10" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+    </Style>
+    <Style x:Key="PopupValueStyle" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#F5F8FC" />
+      <Setter Property="FontSize" Value="16" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+  </Window.Resources>
+
+  <Grid Margin="7">
+    <Border CornerRadius="14"
+            BorderBrush="#40516A"
+            BorderThickness="1"
+            Background="#F21A2330">
+      <Border.Effect>
+        <DropShadowEffect BlurRadius="16"
+                          Direction="270"
+                          ShadowDepth="3"
+                          Color="#99000000"
+                          Opacity="0.55" />
+      </Border.Effect>
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="*" />
+          <RowDefinition Height="25" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <Grid Grid.Column="0" Margin="8,10,8,4">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+          </Grid.RowDefinitions>
+          <TextBlock Style="{StaticResource MetricLabelStyle}" Text="当前余额" />
+          <TextBlock Grid.Row="1"
+                     Margin="0,3,0,0"
+                     Style="{StaticResource MetricValueStyle}"
+                     Text="{Binding BalanceText}" />
+        </Grid>
+
+        <Border Grid.Column="1" BorderBrush="#26384D" BorderThickness="1,0,0,0">
+          <Grid Margin="8,10,8,4">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <TextBlock Style="{StaticResource MetricLabelStyle}" Text="今日花费" />
+            <TextBlock Grid.Row="1"
+                       Margin="0,3,0,0"
+                       Style="{StaticResource MetricValueStyle}"
+                       Text="{Binding TodayCostText}" />
+          </Grid>
+        </Border>
+
+        <Border Grid.Column="2" BorderBrush="#26384D" BorderThickness="1,0,0,0">
+          <Grid Margin="8,10,8,4">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <TextBlock Style="{StaticResource MetricLabelStyle}" Text="本月花费" />
+            <TextBlock Grid.Row="1"
+                       Margin="0,3,0,0"
+                       Style="{StaticResource MetricValueStyle}"
+                       Text="{Binding MonthCostText}" />
+          </Grid>
+        </Border>
+
+        <ToggleButton x:Name="TokenToggle"
+                      Grid.Column="3"
+                      Margin="0"
+                      Padding="8,10,8,4"
+                      Background="Transparent"
+                      BorderBrush="#26384D"
+                      BorderThickness="1,0,0,0"
+                      Cursor="Hand"
+                      FocusVisualStyle="{x:Null}"
+                      IsChecked="{Binding IsTokenPopupOpen, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                      PreviewMouseLeftButtonDown="OnTokenTogglePreviewMouseLeftButtonDown">
+          <ToggleButton.Template>
+            <ControlTemplate TargetType="ToggleButton">
+              <Border x:Name="TokenBackground"
+                      Padding="{TemplateBinding Padding}"
+                      Background="{TemplateBinding Background}"
+                      BorderBrush="{TemplateBinding BorderBrush}"
+                      BorderThickness="{TemplateBinding BorderThickness}">
+                <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                  <Setter TargetName="TokenBackground" Property="Background" Value="#162D425B" />
+                </Trigger>
+                <Trigger Property="IsChecked" Value="True">
+                  <Setter TargetName="TokenBackground" Property="Background" Value="#243B82F6" />
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </ToggleButton.Template>
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <TextBlock Style="{StaticResource MetricLabelStyle}" Text="今日总 Token  ▾" />
+            <TextBlock Grid.Row="1"
+                       Margin="0,3,0,0"
+                       Style="{StaticResource MetricValueStyle}"
+                       Text="{Binding TodayTotalTokensText}" />
+          </Grid>
+        </ToggleButton>
+
+        <Grid Grid.Row="1" Grid.ColumnSpan="4" Margin="12,0,12,6">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="8" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <ProgressBar Width="34"
+                       Height="3"
+                       VerticalAlignment="Center"
+                       Foreground="#60A5FA"
+                       Background="#26384D"
+                       BorderThickness="0"
+                       IsIndeterminate="True">
+            <ProgressBar.Style>
+              <Style TargetType="ProgressBar">
+                <Setter Property="Visibility" Value="Collapsed" />
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding IsRefreshing}" Value="True">
+                    <Setter Property="Visibility" Value="Visible" />
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </ProgressBar.Style>
+          </ProgressBar>
+          <TextBlock Grid.Column="2"
+                     VerticalAlignment="Center"
+                     Foreground="#A9B8CA"
+                     FontSize="10"
+                     Text="{Binding StatusText}"
+                     TextTrimming="CharacterEllipsis" />
+          <TextBlock Grid.Column="3"
+                     VerticalAlignment="Center"
+                     Foreground="#73849A"
+                     FontSize="10"
+                     Text="{Binding LastUpdatedText}" />
+        </Grid>
+      </Grid>
+    </Border>
+
+    <Popup x:Name="TokenPopup"
+           Width="420"
+           Height="82"
+           AllowsTransparency="True"
+           Focusable="False"
+           HorizontalOffset="-265"
+           IsOpen="{Binding IsTokenPopupOpen, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+           Placement="Bottom"
+           PlacementTarget="{Binding ElementName=TokenToggle}"
+           PopupAnimation="Fade"
+           StaysOpen="True"
+           Closed="OnTokenPopupClosed">
+      <Border Margin="7"
+              Padding="8"
+              CornerRadius="12"
+              Background="#FA131C27"
+              BorderBrush="#40516A"
+              BorderThickness="1">
+        <Border.Effect>
+          <DropShadowEffect BlurRadius="16"
+                            Direction="270"
+                            ShadowDepth="3"
+                            Color="#99000000"
+                            Opacity="0.55" />
+        </Border.Effect>
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="*" />
+          </Grid.ColumnDefinitions>
+          <Grid Grid.Column="0" Margin="6,2">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <TextBlock Style="{StaticResource PopupLabelStyle}" Text="输入 Token" />
+            <TextBlock Grid.Row="1"
+                       Margin="0,4,0,0"
+                       Style="{StaticResource PopupValueStyle}"
+                       Text="{Binding TodayInputTokensText}" />
+          </Grid>
+          <Border Grid.Column="1" BorderBrush="#26384D" BorderThickness="1,0,0,0">
+            <Grid Margin="6,2">
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+              </Grid.RowDefinitions>
+              <TextBlock Style="{StaticResource PopupLabelStyle}" Text="输出 Token" />
+              <TextBlock Grid.Row="1"
+                         Margin="0,4,0,0"
+                         Style="{StaticResource PopupValueStyle}"
+                         Text="{Binding TodayOutputTokensText}" />
+            </Grid>
+          </Border>
+          <Border Grid.Column="2" BorderBrush="#26384D" BorderThickness="1,0,0,0">
+            <Grid Margin="6,2">
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+              </Grid.RowDefinitions>
+              <TextBlock Style="{StaticResource PopupLabelStyle}" Text="总 Token" />
+              <TextBlock Grid.Row="1"
+                         Margin="0,4,0,0"
+                         Style="{StaticResource PopupValueStyle}"
+                         Text="{Binding TodayTotalTokensText}" />
+            </Grid>
+          </Border>
+        </Grid>
+      </Border>
+    </Popup>
+  </Grid>
+</Window>

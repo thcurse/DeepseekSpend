@@ -84,17 +84,8 @@ public partial class App : System.Windows.Application
         _viewModel = new WidgetViewModel();
         _session = new DeepSeekSessionService(dispatcher: Dispatcher);
         _coordinator = new RefreshCoordinator(_session, _store, new RefreshDelay());
-        _widgetWindow = new WidgetWindow(_viewModel);
-        MainWindow = _widgetWindow;
-        _widgetWindow.ApplyPosition(_settings, SystemParameters.WorkArea);
-        _widgetWindow.PositionChanged += OnWidgetPositionChanged;
-        _widgetWindow.Closing += OnWidgetClosing;
-        _widgetWindow.Activated += OnWidgetActivated;
-
-        _ = new WindowInteropHelper(_widgetWindow).EnsureHandle();
-        _placement = new DesktopWindowPlacementService(_widgetWindow);
-        _placement.PlacementInvalidated += OnPlacementInvalidated;
-        _placement.Apply(_settings.IsTopmost);
+        var initialWidget = CreateWidgetWindow(_settings.IsTopmost);
+        SetCurrentWidgetWindow(initialWidget.Window, initialWidget.Placement);
 
         _autostart = new AutostartService(GetExecutablePath());
         TryApplyAutostart(_settings.IsAutostartEnabled);
@@ -117,9 +108,9 @@ public partial class App : System.Windows.Application
         _coordinator.StateChanged += OnRefreshStateChanged;
 
         if (_settings.IsVisible)
-            _widgetWindow.Show();
+            initialWidget.Window.Show();
         else
-            _widgetWindow.HideWithoutClosing();
+            initialWidget.Window.HideWithoutClosing();
 
         _coordinator.Start();
         _ = RefreshNowAsync();
@@ -174,12 +165,18 @@ public partial class App : System.Windows.Application
 
     private Task ChangeTopmostAsync(bool isTopmost)
     {
-        if (_settings is null || _placement is null)
+        if (_settings is null || _placement is null || _widgetWindow is null)
             return Task.CompletedTask;
 
         try
         {
-            _placement.Apply(isTopmost);
+            if (_settings.IsTopmost == isTopmost)
+            {
+                _tray?.UpdateChecks(_settings);
+                return Task.CompletedTask;
+            }
+
+            ReplaceWidgetWindow(isTopmost);
             _settings.IsTopmost = isTopmost;
             _tray?.UpdateChecks(_settings);
             _ = QueueSettingsSave();
@@ -282,9 +279,8 @@ public partial class App : System.Windows.Application
 
         TryDispose(_tray);
         _tray = null;
-        if (_placement is not null)
-            _placement.PlacementInvalidated -= OnPlacementInvalidated;
-        TryDispose(_placement);
+        ReleaseWidgetWindow(_widgetWindow, _placement);
+        _widgetWindow = null;
         _placement = null;
 
         if (_session is not null)
@@ -306,21 +302,101 @@ public partial class App : System.Windows.Application
         {
         }
 
-        if (_widgetWindow is not null)
+        Shutdown();
+    }
+
+    private (WidgetWindow Window, DesktopWindowPlacementService Placement)
+        CreateWidgetWindow(bool isTopmost)
+    {
+        if (_viewModel is null || _settings is null)
+            throw new InvalidOperationException("Widget state has not been initialized.");
+
+        var window = new WidgetWindow(_viewModel);
+        DesktopWindowPlacementService? placement = null;
+        try
         {
-            _widgetWindow.PositionChanged -= OnWidgetPositionChanged;
-            _widgetWindow.Closing -= OnWidgetClosing;
-            _widgetWindow.Activated -= OnWidgetActivated;
-            try
-            {
-                _widgetWindow.Close();
-            }
-            catch
-            {
-            }
+            window.ApplyPosition(_settings, SystemParameters.WorkArea);
+            _ = new WindowInteropHelper(window).EnsureHandle();
+            placement = new DesktopWindowPlacementService(window);
+            placement.Apply(isTopmost);
+            return (window, placement);
+        }
+        catch
+        {
+            TryDispose(placement);
+            TryCloseWindow(window);
+            throw;
+        }
+    }
+
+    private void ReplaceWidgetWindow(bool isTopmost)
+    {
+        if (_widgetWindow is null || _placement is null || _settings is null)
+            throw new InvalidOperationException("Widget window has not been initialized.");
+
+        _settings.Left = _widgetWindow.Left;
+        _settings.Top = _widgetWindow.Top;
+        _viewModel!.IsTokenPopupOpen = false;
+
+        var replacement = CreateWidgetWindow(isTopmost);
+        try
+        {
+            if (_settings.IsVisible)
+                replacement.Window.Show();
+        }
+        catch
+        {
+            ReleaseWidgetWindow(replacement.Window, replacement.Placement);
+            throw;
         }
 
-        Shutdown();
+        var oldWindow = _widgetWindow;
+        var oldPlacement = _placement;
+        SetCurrentWidgetWindow(replacement.Window, replacement.Placement);
+        ReleaseWidgetWindow(oldWindow, oldPlacement);
+    }
+
+    private void SetCurrentWidgetWindow(
+        WidgetWindow window,
+        DesktopWindowPlacementService placement)
+    {
+        window.PositionChanged += OnWidgetPositionChanged;
+        window.Closing += OnWidgetClosing;
+        window.Activated += OnWidgetActivated;
+        placement.PlacementInvalidated += OnPlacementInvalidated;
+
+        _widgetWindow = window;
+        _placement = placement;
+        MainWindow = window;
+    }
+
+    private void ReleaseWidgetWindow(
+        WidgetWindow? window,
+        DesktopWindowPlacementService? placement)
+    {
+        if (window is not null)
+        {
+            window.PositionChanged -= OnWidgetPositionChanged;
+            window.Closing -= OnWidgetClosing;
+            window.Activated -= OnWidgetActivated;
+        }
+        if (placement is not null)
+            placement.PlacementInvalidated -= OnPlacementInvalidated;
+
+        TryDispose(placement);
+        if (window is not null)
+            TryCloseWindow(window);
+    }
+
+    private static void TryCloseWindow(Window window)
+    {
+        try
+        {
+            window.Close();
+        }
+        catch
+        {
+        }
     }
 
     private void OnWidgetPositionChanged(

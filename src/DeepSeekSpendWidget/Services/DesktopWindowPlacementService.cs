@@ -64,6 +64,12 @@ internal sealed class DesktopWindowPlacementService : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        if (_hasApplied && _isTopmost != isTopmost)
+        {
+            throw new InvalidOperationException(
+                "Changing desktop placement mode requires a new window.");
+        }
+
         if (_parentInvalidated)
         {
             _hasKnownParent = false;
@@ -72,16 +78,11 @@ internal sealed class DesktopWindowPlacementService : IDisposable
 
         var childWindow = _host.Handle;
         var childIsValid = childWindow != IntPtr.Zero && _api.IsWindow(childWindow);
-        if (isTopmost)
-        {
-            if (childIsValid && (!_hasKnownParent || _parent != IntPtr.Zero))
-                TryCacheParent(childWindow, IntPtr.Zero);
-        }
-        else if (!childIsValid)
+        if (!isTopmost && !childIsValid)
         {
             _hasKnownParent = false;
         }
-        else
+        else if (!isTopmost)
         {
             ApplyDesktopParent(childWindow);
         }

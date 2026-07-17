@@ -146,7 +146,7 @@ public sealed class DesktopWindowPlacementServiceTests
     }
 
     [Fact]
-    public void Switching_modes_and_dispose_restore_normal_window_once()
+    public void Desktop_dispose_detaches_the_window_once()
     {
         var host = new FakeDesktopWindowHost();
         var worker = new IntPtr(42);
@@ -154,11 +154,25 @@ public sealed class DesktopWindowPlacementServiceTests
         var service = new DesktopWindowPlacementService(host, api);
 
         service.Apply(isTopmost: false);
-        service.Apply(isTopmost: true);
         service.Dispose();
         service.Dispose();
 
         Assert.Equal([worker, IntPtr.Zero], api.ParentAttempts);
+        Assert.False(host.Topmost);
+    }
+
+    [Fact]
+    public void Topmost_dispose_clears_topmost_without_reparenting()
+    {
+        var host = new FakeDesktopWindowHost();
+        var api = new FakeDesktopWindowApi();
+        var service = new DesktopWindowPlacementService(host, api);
+
+        service.Apply(isTopmost: true);
+        service.Dispose();
+        service.Dispose();
+
+        Assert.Empty(api.ParentAttempts);
         Assert.False(host.Topmost);
     }
 

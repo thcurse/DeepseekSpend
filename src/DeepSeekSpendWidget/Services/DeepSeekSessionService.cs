@@ -159,13 +159,13 @@ internal sealed class DeepSeekSessionService : IUsageRefreshSource, IAsyncDispos
             var window = new LoginWindow();
             try
             {
-                await window.InitializeAsync(_profilePath);
                 window.ShowActivated = false;
                 window.ShowInTaskbar = false;
                 window.Opacity = 0;
                 window.Left = -32000;
                 window.Top = -32000;
                 window.Show();
+                await window.InitializeAsync(_profilePath);
                 window.Hide();
                 window.Opacity = 1;
                 window.ShowInTaskbar = true;

@@ -13,6 +13,7 @@ internal sealed class DeepSeekSessionService : IAsyncDisposable
     private readonly string _profilePath;
     private readonly TimeSpan _refreshTimeout;
     private readonly ProfileDirectoryDeleter _profileDirectoryDeleter;
+    private readonly ProductionProfileDeletionValidator _profileDeletionValidator;
     private readonly SemaphoreSlim _operationGate = new(1, 1);
     private readonly object _captureSync = new();
 
@@ -28,13 +29,21 @@ internal sealed class DeepSeekSessionService : IAsyncDisposable
         Dispatcher? dispatcher = null,
         ProfileDirectoryDeleter? profileDirectoryDeleter = null)
     {
+        var localAppData = GetLocalAppDataPath();
+        var productionRoot = Path.Combine(
+            localAppData,
+            "DeepSeekSpendWidget",
+            "WebView2");
         _dispatcher = dispatcher
             ?? System.Windows.Application.Current?.Dispatcher
             ?? Dispatcher.CurrentDispatcher;
-        _profilePath = Path.GetFullPath(profilePath ?? GetDefaultProfilePath());
+        _profilePath = Path.GetFullPath(profilePath ?? productionRoot);
         _refreshTimeout = refreshTimeout ?? DefaultRefreshTimeout;
         _profileDirectoryDeleter = profileDirectoryDeleter
             ?? ProfileDirectoryDeleter.CreateDefault();
+        _profileDeletionValidator = ProductionProfileDeletionValidator.CreateDefault(
+            localAppData,
+            productionRoot);
 
         if (_refreshTimeout <= TimeSpan.Zero || _refreshTimeout > DefaultRefreshTimeout)
             throw new ArgumentOutOfRangeException(nameof(refreshTimeout));
@@ -42,11 +51,10 @@ internal sealed class DeepSeekSessionService : IAsyncDisposable
 
     internal static string GetDefaultProfilePath()
     {
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrWhiteSpace(localAppData))
-            throw new InvalidOperationException("Local application data is unavailable.");
-
-        return Path.Combine(localAppData, "DeepSeekSpendWidget", "WebView2");
+        return Path.Combine(
+            GetLocalAppDataPath(),
+            "DeepSeekSpendWidget",
+            "WebView2");
     }
 
     internal async Task ShowLoginAsync()
@@ -102,11 +110,11 @@ internal sealed class DeepSeekSessionService : IAsyncDisposable
             ThrowIfDisposed();
             await TearDownWebViewAsync();
 
-            if (!Directory.Exists(_profilePath) || !IsProductionProfilePath(_profilePath))
+            if (!Directory.Exists(_profilePath))
                 return;
 
-            if (ContainsReparsePoint(_profilePath))
-                throw new IOException("The WebView2 profile path contains a reparse point.");
+            if (!_profileDeletionValidator.IsSafe(_profilePath))
+                throw new IOException("The WebView2 profile path is not safe to delete.");
 
             await _profileDirectoryDeleter.DeleteAsync(
                 _profilePath,
@@ -375,56 +383,15 @@ internal sealed class DeepSeekSessionService : IAsyncDisposable
             || path.StartsWith("auth/", StringComparison.Ordinal);
     }
 
-    private static bool IsProductionProfilePath(string profilePath)
+    private static string GetLocalAppDataPath()
     {
-        var productionRoot = TrimEndingSeparators(Path.GetFullPath(GetDefaultProfilePath()));
-        var candidate = TrimEndingSeparators(Path.GetFullPath(profilePath));
-        var relative = Path.GetRelativePath(productionRoot, candidate);
+        var localAppData = Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(localAppData))
+            throw new InvalidOperationException("Local application data is unavailable.");
 
-        return relative == "."
-            || (!Path.IsPathRooted(relative)
-                && !relative.Equals("..", StringComparison.Ordinal)
-                && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-                && !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal));
+        return Path.GetFullPath(localAppData);
     }
-
-    private static bool ContainsReparsePoint(string rootPath)
-    {
-        var productionRoot = TrimEndingSeparators(Path.GetFullPath(GetDefaultProfilePath()));
-        var current = TrimEndingSeparators(Path.GetFullPath(rootPath));
-        while (true)
-        {
-            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                return true;
-
-            if (string.Equals(current, productionRoot, StringComparison.OrdinalIgnoreCase))
-                break;
-
-            current = Directory.GetParent(current)?.FullName
-                ?? throw new IOException("The WebView2 profile path has no safe parent.");
-        }
-
-        var pending = new Stack<string>();
-        pending.Push(rootPath);
-
-        while (pending.TryPop(out var path))
-        {
-            var attributes = File.GetAttributes(path);
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-                return true;
-
-            if ((attributes & FileAttributes.Directory) == 0)
-                continue;
-
-            foreach (var child in Directory.EnumerateFileSystemEntries(path))
-                pending.Push(child);
-        }
-
-        return false;
-    }
-
-    private static string TrimEndingSeparators(string path) =>
-        path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
     private Task InvokeOnDispatcherAsync(Action action)
     {
@@ -613,6 +580,170 @@ internal sealed class ProfileDirectoryDeleter
                     "The WebView2 profile directory could not be deleted.");
 
             await _delay(RetryDelays[attempt], cancellationToken);
+        }
+    }
+}
+
+internal sealed class ProductionProfileDeletionValidator
+{
+    private readonly string _localAppDataBoundary;
+    private readonly string _productionRoot;
+    private readonly Func<string, bool> _pathExists;
+    private readonly Func<string, FileAttributes> _getAttributes;
+    private readonly Func<string, IEnumerable<string>> _enumerateChildren;
+
+    internal ProductionProfileDeletionValidator(
+        string localAppDataBoundary,
+        string productionRoot,
+        Func<string, bool> pathExists,
+        Func<string, FileAttributes> getAttributes,
+        Func<string, IEnumerable<string>> enumerateChildren)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(localAppDataBoundary);
+        ArgumentException.ThrowIfNullOrWhiteSpace(productionRoot);
+        ArgumentNullException.ThrowIfNull(pathExists);
+        ArgumentNullException.ThrowIfNull(getAttributes);
+        ArgumentNullException.ThrowIfNull(enumerateChildren);
+
+        if (!Path.IsPathFullyQualified(localAppDataBoundary)
+            || !Path.IsPathFullyQualified(productionRoot))
+        {
+            throw new ArgumentException("Profile validation paths must be fully qualified.");
+        }
+
+        _localAppDataBoundary = Normalize(localAppDataBoundary);
+        _productionRoot = Normalize(productionRoot);
+        var expectedRoot = Normalize(Path.Combine(
+            _localAppDataBoundary,
+            "DeepSeekSpendWidget",
+            "WebView2"));
+        if (!string.Equals(
+            _productionRoot,
+            expectedRoot,
+            StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                "The production profile root must match the dedicated WebView2 path.",
+                nameof(productionRoot));
+        }
+
+        _pathExists = pathExists;
+        _getAttributes = getAttributes;
+        _enumerateChildren = enumerateChildren;
+    }
+
+    internal static ProductionProfileDeletionValidator CreateDefault(
+        string localAppDataBoundary,
+        string productionRoot) => new(
+            localAppDataBoundary,
+            productionRoot,
+            PathExists,
+            File.GetAttributes,
+            Directory.EnumerateFileSystemEntries);
+
+    internal bool IsSafe(string profilePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profilePath);
+        if (!Path.IsPathFullyQualified(profilePath))
+            return false;
+
+        var candidate = Normalize(profilePath);
+        if (!IsSameOrDescendant(_productionRoot, candidate))
+            return false;
+
+        var ancestorHasReparsePoint = false;
+        var current = candidate;
+        while (true)
+        {
+            if (_pathExists(current)
+                && (_getAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            {
+                ancestorHasReparsePoint = true;
+            }
+
+            if (string.Equals(
+                current,
+                _localAppDataBoundary,
+                StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            var parent = Directory.GetParent(current)?.FullName;
+            if (parent is null
+                || !IsSameOrDescendant(_localAppDataBoundary, parent))
+            {
+                return false;
+            }
+
+            current = Normalize(parent);
+        }
+
+        if (ancestorHasReparsePoint)
+            return false;
+
+        var pending = new Stack<string>();
+        var inspected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        pending.Push(candidate);
+        while (pending.TryPop(out var path))
+        {
+            if (!inspected.Add(path) || !_pathExists(path))
+                continue;
+
+            var attributes = _getAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                return false;
+
+            if ((attributes & FileAttributes.Directory) == 0)
+                continue;
+
+            foreach (var child in _enumerateChildren(path))
+            {
+                if (!Path.IsPathFullyQualified(child))
+                    return false;
+
+                var canonicalChild = Normalize(child);
+                if (!IsSameOrDescendant(candidate, canonicalChild))
+                    return false;
+
+                pending.Push(canonicalChild);
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsSameOrDescendant(string root, string candidate)
+    {
+        var relative = Path.GetRelativePath(root, candidate);
+        return relative == "."
+            || (!Path.IsPathRooted(relative)
+                && !relative.Equals("..", StringComparison.Ordinal)
+                && !relative.StartsWith(
+                    ".." + Path.DirectorySeparatorChar,
+                    StringComparison.Ordinal)
+                && !relative.StartsWith(
+                    ".." + Path.AltDirectorySeparatorChar,
+                    StringComparison.Ordinal));
+    }
+
+    private static string Normalize(string path) =>
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+    private static bool PathExists(string path)
+    {
+        try
+        {
+            _ = File.GetAttributes(path);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
         }
     }
 }

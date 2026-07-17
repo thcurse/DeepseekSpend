@@ -299,3 +299,114 @@ public sealed class ProfileDirectoryDeleterTests
         Assert.Equal(0, delays);
     }
 }
+
+public sealed class ProductionProfileDeletionValidatorTests
+{
+    private static readonly string LocalAppData =
+        Path.GetFullPath(@"C:\Users\tester\AppData\Local");
+    private static readonly string WidgetRoot =
+        Path.Combine(LocalAppData, "DeepSeekSpendWidget");
+    private static readonly string ProductionRoot =
+        Path.Combine(WidgetRoot, "WebView2");
+
+    [Fact]
+    public void IsSafe_rejects_reparse_point_in_parent_chain_and_checks_boundary()
+    {
+        var inspected = new List<string>();
+        var attributes = Directories(
+            LocalAppData,
+            WidgetRoot,
+            ProductionRoot);
+        attributes[WidgetRoot] |= FileAttributes.ReparsePoint;
+        var validator = Validator(
+            attributes,
+            getAttributes: path =>
+            {
+                inspected.Add(path);
+                return attributes[path];
+            });
+
+        Assert.False(validator.IsSafe(ProductionRoot));
+        Assert.Contains(LocalAppData, inspected, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(WidgetRoot, inspected, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(ProductionRoot, inspected, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void IsSafe_rejects_reparse_point_inside_profile()
+    {
+        var cacheLink = Path.Combine(ProductionRoot, "CacheLink");
+        var attributes = Directories(
+            LocalAppData,
+            WidgetRoot,
+            ProductionRoot,
+            cacheLink);
+        attributes[cacheLink] |= FileAttributes.ReparsePoint;
+        var validator = Validator(
+            attributes,
+            children: path => string.Equals(
+                path,
+                ProductionRoot,
+                StringComparison.OrdinalIgnoreCase)
+                ? [cacheLink]
+                : []);
+
+        Assert.False(validator.IsSafe(ProductionRoot));
+    }
+
+    [Fact]
+    public void IsSafe_accepts_canonical_profile_with_safe_ancestors_and_contents()
+    {
+        var cache = Path.Combine(ProductionRoot, "Cache");
+        var attributes = Directories(
+            LocalAppData,
+            WidgetRoot,
+            ProductionRoot,
+            cache);
+        var validator = Validator(
+            attributes,
+            children: path => string.Equals(
+                path,
+                ProductionRoot,
+                StringComparison.OrdinalIgnoreCase)
+                ? [cache]
+                : []);
+
+        Assert.True(validator.IsSafe(ProductionRoot));
+    }
+
+    [Fact]
+    public void Constructor_rejects_production_root_that_is_not_exact_expected_path()
+    {
+        var wrongRoot = Path.Combine(WidgetRoot, "WebView2-Probe");
+
+        Assert.Throws<ArgumentException>(() => new ProductionProfileDeletionValidator(
+            LocalAppData,
+            wrongRoot,
+            _ => true,
+            _ => FileAttributes.Directory,
+            _ => []));
+    }
+
+    private static ProductionProfileDeletionValidator Validator(
+        Dictionary<string, FileAttributes> attributes,
+        Func<string, FileAttributes>? getAttributes = null,
+        Func<string, IEnumerable<string>>? children = null)
+    {
+        return new ProductionProfileDeletionValidator(
+            LocalAppData,
+            ProductionRoot,
+            path => attributes.ContainsKey(path),
+            getAttributes ?? (path => attributes[path]),
+            children ?? (_ => []));
+    }
+
+    private static Dictionary<string, FileAttributes> Directories(
+        params string[] paths)
+    {
+        return paths.ToDictionary(
+            static path => path,
+            static _ => FileAttributes.Directory,
+            StringComparer.OrdinalIgnoreCase);
+    }
+}

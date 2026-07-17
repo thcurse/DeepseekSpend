@@ -11,6 +11,7 @@ internal sealed class LocalStore
 
     internal LocalStore(string databasePath)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         _databasePath = Path.GetFullPath(databasePath);
         var directoryPath = Path.GetDirectoryName(_databasePath)!;
         Directory.CreateDirectory(directoryPath);
@@ -288,7 +289,7 @@ internal sealed class LocalStore
 
     private static bool IsCorruptionException(Exception exception)
     {
-        return exception is SqliteException
+        return exception is SqliteException { SqliteErrorCode: 11 or 26 }
             or InvalidDataException
             or FormatException
             or ArgumentException

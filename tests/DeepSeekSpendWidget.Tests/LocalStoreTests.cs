@@ -1,11 +1,69 @@
 using DeepSeekSpendWidget.Models;
 using DeepSeekSpendWidget.Storage;
 using Microsoft.Data.Sqlite;
+using System.Reflection;
 
 namespace DeepSeekSpendWidget.Tests;
 
 public sealed class LocalStoreTests
 {
+    [Fact]
+    public void Constructor_rejects_null_path()
+    {
+        Assert.Throws<ArgumentNullException>(() => new LocalStore(null!));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("\t")]
+    public void Constructor_rejects_empty_or_whitespace_path(string databasePath)
+    {
+        Assert.Throws<ArgumentException>(() => new LocalStore(databasePath));
+    }
+
+    [Fact]
+    public async Task SaveSnapshot_rejects_null_snapshot()
+    {
+        using var directory = new TemporaryDirectory();
+        var store = new LocalStore(Path.Combine(directory.Path, "widget.db"));
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            store.SaveSnapshotAsync(null!, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task SaveSettings_rejects_null_settings()
+    {
+        using var directory = new TemporaryDirectory();
+        var store = new LocalStore(Path.Combine(directory.Path, "widget.db"));
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            store.SaveSettingsAsync(null!, TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData(11, true)]
+    [InlineData(26, true)]
+    [InlineData(5, false)]
+    [InlineData(8, false)]
+    [InlineData(13, false)]
+    [InlineData(14, false)]
+    public void Corruption_detection_only_accepts_explicit_sqlite_corruption_codes(
+        int errorCode,
+        bool expected)
+    {
+        var exception = new SqliteException("test", errorCode);
+
+        Assert.Equal(expected, IsCorruptionException(exception));
+    }
+
+    [Fact]
+    public void Corruption_detection_does_not_accept_cancellation()
+    {
+        Assert.False(IsCorruptionException(new OperationCanceledException()));
+    }
+
     [Fact]
     public void Default_database_path_is_under_local_application_data()
     {
@@ -174,6 +232,15 @@ public sealed class LocalStoreTests
         var command = connection.CreateCommand();
         command.CommandText = $"SELECT COUNT(*) FROM {tableName};";
         return (long)(await command.ExecuteScalarAsync(TestContext.Current.CancellationToken))!;
+    }
+
+    private static bool IsCorruptionException(Exception exception)
+    {
+        var method = typeof(LocalStore).GetMethod(
+            "IsCorruptionException",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        return (bool)method.Invoke(null, [exception])!;
     }
 
     private sealed class TemporaryDirectory : IDisposable

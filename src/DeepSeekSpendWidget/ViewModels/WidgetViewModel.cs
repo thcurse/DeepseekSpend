@@ -25,71 +25,27 @@ internal sealed class WidgetViewModel : ObservableObject
         _formatProvider = formatProvider ?? CultureInfo.CurrentCulture;
     }
 
-    public string BalanceText
-    {
-        get => _balanceText;
-        private set => SetProperty(ref _balanceText, value);
-    }
+    public string BalanceText => _balanceText;
 
-    public string TodayCostText
-    {
-        get => _todayCostText;
-        private set => SetProperty(ref _todayCostText, value);
-    }
+    public string TodayCostText => _todayCostText;
 
-    public string MonthCostText
-    {
-        get => _monthCostText;
-        private set => SetProperty(ref _monthCostText, value);
-    }
+    public string MonthCostText => _monthCostText;
 
-    public string TodayTotalTokensText
-    {
-        get => _todayTotalTokensText;
-        private set => SetProperty(ref _todayTotalTokensText, value);
-    }
+    public string TodayTotalTokensText => _todayTotalTokensText;
 
-    public string TodayInputTokensText
-    {
-        get => _todayInputTokensText;
-        private set => SetProperty(ref _todayInputTokensText, value);
-    }
+    public string TodayInputTokensText => _todayInputTokensText;
 
-    public string TodayOutputTokensText
-    {
-        get => _todayOutputTokensText;
-        private set => SetProperty(ref _todayOutputTokensText, value);
-    }
+    public string TodayOutputTokensText => _todayOutputTokensText;
 
-    public RefreshState State
-    {
-        get => _state;
-        private set => SetProperty(ref _state, value);
-    }
+    public RefreshState State => _state;
 
-    public string StatusText
-    {
-        get => _statusText;
-        private set => SetProperty(ref _statusText, value);
-    }
+    public string StatusText => _statusText;
 
-    public string LastUpdatedText
-    {
-        get => _lastUpdatedText;
-        private set => SetProperty(ref _lastUpdatedText, value);
-    }
+    public string LastUpdatedText => _lastUpdatedText;
 
-    public bool IsRefreshing
-    {
-        get => _isRefreshing;
-        private set => SetProperty(ref _isRefreshing, value);
-    }
+    public bool IsRefreshing => _isRefreshing;
 
-    public WidgetSnapshot? CurrentSnapshot
-    {
-        get => _currentSnapshot;
-        private set => SetProperty(ref _currentSnapshot, value);
-    }
+    public WidgetSnapshot? CurrentSnapshot => _currentSnapshot;
 
     public bool IsTokenPopupOpen
     {
@@ -101,19 +57,33 @@ internal sealed class WidgetViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(snapshot);
 
-        CurrentSnapshot = snapshot;
-        BalanceText = FormatMoney(snapshot.Currency, snapshot.CurrentBalance);
-        TodayCostText = FormatMoney(snapshot.Currency, snapshot.TodayCost);
-        MonthCostText = FormatMoney(snapshot.Currency, snapshot.MonthCost);
-        TodayTotalTokensText = snapshot.TodayTotalTokens.ToString("N0", _formatProvider);
-        TodayInputTokensText = snapshot.TodayInputTokens.ToString("N0", _formatProvider);
-        TodayOutputTokensText = snapshot.TodayOutputTokens.ToString("N0", _formatProvider);
+        var balanceText = FormatMoney(snapshot.Currency, snapshot.CurrentBalance);
+        var todayCostText = FormatMoney(snapshot.Currency, snapshot.TodayCost);
+        var monthCostText = FormatMoney(snapshot.Currency, snapshot.MonthCost);
+        var todayTotalTokensText = snapshot.TodayTotalTokens.ToString("N0", _formatProvider);
+        var todayInputTokensText = snapshot.TodayInputTokens.ToString("N0", _formatProvider);
+        var todayOutputTokensText = snapshot.TodayOutputTokens.ToString("N0", _formatProvider);
+
+        _currentSnapshot = snapshot;
+        _balanceText = balanceText;
+        _todayCostText = todayCostText;
+        _monthCostText = monthCostText;
+        _todayTotalTokensText = todayTotalTokensText;
+        _todayInputTokensText = todayInputTokensText;
+        _todayOutputTokensText = todayOutputTokensText;
+
+        OnPropertyChanged(nameof(CurrentSnapshot));
+        OnPropertyChanged(nameof(BalanceText));
+        OnPropertyChanged(nameof(TodayCostText));
+        OnPropertyChanged(nameof(MonthCostText));
+        OnPropertyChanged(nameof(TodayTotalTokensText));
+        OnPropertyChanged(nameof(TodayInputTokensText));
+        OnPropertyChanged(nameof(TodayOutputTokensText));
     }
 
     internal void ApplyState(RefreshState state, DateTimeOffset? lastSuccessfulAt)
     {
-        State = state;
-        StatusText = state switch
+        var statusText = state switch
         {
             RefreshState.Refreshing => "刷新中",
             RefreshState.Fresh => "已更新",
@@ -122,10 +92,20 @@ internal sealed class WidgetViewModel : ObservableObject
             RefreshState.AdapterIncompatible => "接口数据格式已变化",
             _ => "等待首次刷新",
         };
-        IsRefreshing = state == RefreshState.Refreshing;
-        LastUpdatedText = lastSuccessfulAt is null
+        var isRefreshing = state == RefreshState.Refreshing;
+        var lastUpdatedText = lastSuccessfulAt is null
             ? "尚未更新"
             : $"最后更新 {lastSuccessfulAt.Value:HH:mm:ss}";
+
+        _state = state;
+        _statusText = statusText;
+        _isRefreshing = isRefreshing;
+        _lastUpdatedText = lastUpdatedText;
+
+        OnPropertyChanged(nameof(State));
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(IsRefreshing));
+        OnPropertyChanged(nameof(LastUpdatedText));
     }
 
     private string FormatMoney(string currency, decimal value)

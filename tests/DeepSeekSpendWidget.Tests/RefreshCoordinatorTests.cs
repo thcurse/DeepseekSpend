@@ -202,6 +202,129 @@ public sealed class RefreshCoordinatorTests
         Assert.Equal(unrelatedCancellation.Token, exception.CancellationToken);
     }
 
+    [Fact]
+    public async Task Request_during_pump_exit_awaits_the_new_refresh_generation()
+    {
+        var exitEntered = NewSignal();
+        var releaseExit = NewSignal();
+        var secondStarted = NewSignal();
+        var releaseSecond = NewSignal();
+        var exitCount = 0;
+        var sourceCall = 0;
+        var source = new FakeSource(async cancellationToken =>
+        {
+            if (sourceCall++ == 1)
+            {
+                secondStarted.TrySetResult();
+                await releaseSecond.Task.WaitAsync(cancellationToken);
+            }
+            return UsageRefreshResult.Success(Snapshot(sourceCall, sourceCall));
+        });
+        var coordinator = new RefreshCoordinator(
+            source,
+            new FakeStore(),
+            new FakeDelay(),
+            async () =>
+            {
+                if (Interlocked.Increment(ref exitCount) != 1)
+                    return;
+                exitEntered.TrySetResult();
+                await releaseExit.Task;
+            });
+        await coordinator.InitializeAsync(TestContext.Current.CancellationToken);
+
+        var first = coordinator.RefreshNowAsync(TestContext.Current.CancellationToken);
+        await exitEntered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        var second = coordinator.RefreshNowAsync(TestContext.Current.CancellationToken);
+        releaseExit.TrySetResult();
+        await first;
+        await secondStarted.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+        var prematureCompletion = await Task.WhenAny(
+            second,
+            Task.Delay(100, TestContext.Current.CancellationToken));
+        Assert.NotSame(second, prematureCompletion);
+        releaseSecond.TrySetResult();
+        await second;
+        Assert.Equal(2, source.CallCount);
+        await coordinator.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Throwing_event_handler_does_not_block_other_handlers_or_future_refreshes()
+    {
+        var cached = Snapshot(1, 10);
+        var source = new FakeSource(
+            UsageRefreshResult.Success(Snapshot(2, 20)),
+            UsageRefreshResult.Success(Snapshot(3, 30)));
+        var coordinator = Coordinator(source, new FakeStore(cached), new FakeDelay());
+        var snapshots = new List<WidgetSnapshot>();
+        var states = new List<RefreshState>();
+        coordinator.SnapshotChanged += _ => throw new InvalidOperationException("subscriber");
+        coordinator.SnapshotChanged += snapshots.Add;
+        coordinator.StateChanged += _ => throw new InvalidOperationException("subscriber");
+        coordinator.StateChanged += states.Add;
+
+        await coordinator.InitializeAsync(TestContext.Current.CancellationToken);
+        await coordinator.RefreshNowAsync(TestContext.Current.CancellationToken);
+        await coordinator.RefreshNowAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, snapshots.Count);
+        Assert.Equal(2, source.CallCount);
+        Assert.Equal(RefreshState.Fresh, coordinator.State);
+        Assert.Contains(RefreshState.Refreshing, states);
+        await coordinator.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Natural_delay_completion_can_race_with_manual_refresh_or_dispose(
+        bool dispose)
+    {
+        var cancellationEntered = NewSignal();
+        var releaseCancellation = NewSignal();
+        var callbackCount = 0;
+        var source = new FakeSource(
+            UsageRefreshResult.Failed(UsageRefreshFailure.Network),
+            UsageRefreshResult.Success(Snapshot(2, 20)),
+            UsageRefreshResult.Success(Snapshot(3, 30)));
+        var delay = new FakeDelay();
+        var coordinator = new RefreshCoordinator(
+            source,
+            new FakeStore(),
+            delay,
+            pumpExitBarrier: null,
+            beforeDelayCancellation: () =>
+            {
+                if (Interlocked.Increment(ref callbackCount) != 1)
+                    return;
+                cancellationEntered.TrySetResult();
+                releaseCancellation.Task.GetAwaiter().GetResult();
+            });
+        await coordinator.InitializeAsync(TestContext.Current.CancellationToken);
+        coordinator.Start();
+        await delay.WaitForCountAsync(1);
+
+        var racingOperation = dispose
+            ? Task.Run(
+                async () => await coordinator.DisposeAsync(),
+                TestContext.Current.CancellationToken)
+            : Task.Run(
+                () => coordinator.RefreshNowAsync(TestContext.Current.CancellationToken),
+                TestContext.Current.CancellationToken);
+        await cancellationEntered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        delay.Requests[0].Complete();
+        _ = await Task.WhenAny(
+            delay.WaitForCountAsync(2),
+            Task.Delay(100, TestContext.Current.CancellationToken));
+        releaseCancellation.TrySetResult();
+
+        await racingOperation;
+        if (!dispose)
+            await coordinator.DisposeAsync();
+    }
+
     private static RefreshCoordinator Coordinator(
         IUsageRefreshSource source,
         IWidgetStateStore store,

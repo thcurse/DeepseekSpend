@@ -12,13 +12,15 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
     private readonly RetrySchedule _retrySchedule = new();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _sync = new();
+    private readonly Func<Task>? _pumpExitBarrier;
+    private readonly Action? _beforeDelayCancellation;
 
     private WidgetSnapshot? _currentSnapshot;
     private RefreshState _state = RefreshState.Initial;
     private DateTimeOffset? _lastSuccessfulAt;
     private TimeSpan _nextAutomaticDelay = NormalRefreshInterval;
     private CancellationTokenSource? _activeDelayCancellation;
-    private Task? _refreshPump;
+    private RefreshPump? _refreshPump;
     private Task? _periodicLoop;
     private bool _refreshPending;
     private bool _initialized;
@@ -28,11 +30,15 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
     internal RefreshCoordinator(
         IUsageRefreshSource source,
         IWidgetStateStore store,
-        IRefreshDelay delay)
+        IRefreshDelay delay,
+        Func<Task>? pumpExitBarrier = null,
+        Action? beforeDelayCancellation = null)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _delay = delay ?? throw new ArgumentNullException(nameof(delay));
+        _pumpExitBarrier = pumpExitBarrier;
+        _beforeDelayCancellation = beforeDelayCancellation;
     }
 
     internal event Action<WidgetSnapshot>? SnapshotChanged;
@@ -83,8 +89,8 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
         }
 
         if (snapshot is not null)
-            SnapshotChanged?.Invoke(snapshot);
-        StateChanged?.Invoke(state);
+            InvokeSafely(SnapshotChanged, snapshot);
+        InvokeSafely(StateChanged, state);
     }
 
     internal void Start()
@@ -103,16 +109,13 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
     internal async Task RefreshNowAsync(CancellationToken cancellationToken = default)
     {
         Task refreshTask;
-        CancellationTokenSource? delayCancellation;
         lock (_sync)
         {
             ThrowIfDisposed();
             EnsureInitialized();
             refreshTask = RequestRefreshLocked();
-            delayCancellation = _activeDelayCancellation;
+            CancelActiveDelayLocked();
         }
-
-        delayCancellation?.Cancel();
         await refreshTask.WaitAsync(cancellationToken);
     }
 
@@ -120,19 +123,17 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
     {
         Task? periodicLoop;
         Task? refreshPump;
-        CancellationTokenSource? delayCancellation;
+        Exception? cancellationException = null;
         lock (_sync)
         {
             if (_disposed)
                 return;
             _disposed = true;
             periodicLoop = _periodicLoop;
-            refreshPump = _refreshPump;
-            delayCancellation = _activeDelayCancellation;
+            refreshPump = _refreshPump?.Task;
+            TryCancelLocked(CancelActiveDelayLocked, ref cancellationException);
+            TryCancelLocked(_lifetime.Cancel, ref cancellationException);
         }
-
-        _lifetime.Cancel();
-        delayCancellation?.Cancel();
 
         try
         {
@@ -141,9 +142,11 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
         }
         finally
         {
-            delayCancellation?.Dispose();
             _lifetime.Dispose();
         }
+
+        if (cancellationException is not null)
+            throw cancellationException;
     }
 
     private async Task RunPeriodicLoopAsync()
@@ -172,7 +175,7 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
                 {
                     Task? manualRefresh;
                     lock (_sync)
-                        manualRefresh = _refreshPump;
+                        manualRefresh = _refreshPump?.Task;
                     if (manualRefresh is not null)
                         await manualRefresh;
                     continue;
@@ -206,23 +209,41 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
     private Task RequestRefreshLocked()
     {
         _refreshPending = true;
-        if (_refreshPump is null || _refreshPump.IsCompleted)
-            _refreshPump = RunRefreshPumpAsync();
-        return _refreshPump;
+        var pump = _refreshPump;
+        if (pump is null)
+        {
+            pump = new RefreshPump();
+            _refreshPump = pump;
+            pump.Task = RunRefreshPumpAsync(pump);
+        }
+        return pump.Task;
     }
 
-    private async Task RunRefreshPumpAsync()
+    private async Task RunRefreshPumpAsync(RefreshPump pump)
     {
         await Task.Yield();
         try
         {
             while (true)
             {
+                var exit = false;
                 lock (_sync)
                 {
                     if (!_refreshPending)
-                        return;
-                    _refreshPending = false;
+                    {
+                        if (ReferenceEquals(_refreshPump, pump))
+                            _refreshPump = null;
+                        exit = true;
+                    }
+                    else
+                        _refreshPending = false;
+                }
+
+                if (exit)
+                {
+                    if (_pumpExitBarrier is not null)
+                        await _pumpExitBarrier();
+                    return;
                 }
 
                 await RefreshOnceAsync(_lifetime.Token);
@@ -232,9 +253,7 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
         {
             lock (_sync)
             {
-                if (_refreshPending && !_lifetime.IsCancellationRequested)
-                    _refreshPump = RunRefreshPumpAsync();
-                else
+                if (ReferenceEquals(_refreshPump, pump))
                     _refreshPump = null;
             }
         }
@@ -287,7 +306,7 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
             _retrySchedule.Reset();
             _nextAutomaticDelay = NormalRefreshInterval;
         }
-        SnapshotChanged?.Invoke(snapshot);
+        InvokeSafely(SnapshotChanged, snapshot);
         PublishState(RefreshState.Fresh);
     }
 
@@ -328,7 +347,45 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
     {
         lock (_sync)
             _state = state;
-        StateChanged?.Invoke(state);
+        InvokeSafely(StateChanged, state);
+    }
+
+    private void CancelActiveDelayLocked()
+    {
+        if (_activeDelayCancellation is null)
+            return;
+        _beforeDelayCancellation?.Invoke();
+        _activeDelayCancellation.Cancel();
+    }
+
+    private static void TryCancelLocked(Action cancellation, ref Exception? exception)
+    {
+        try
+        {
+            cancellation();
+        }
+        catch (Exception cancellationException)
+        {
+            exception = exception is null
+                ? cancellationException
+                : new AggregateException(exception, cancellationException);
+        }
+    }
+
+    private static void InvokeSafely<T>(Action<T>? subscribers, T value)
+    {
+        if (subscribers is null)
+            return;
+        foreach (Action<T> subscriber in subscribers.GetInvocationList())
+        {
+            try
+            {
+                subscriber(value);
+            }
+            catch
+            {
+            }
+        }
     }
 
     private async Task IgnoreLifetimeCancellationAsync(Task? task)
@@ -354,5 +411,10 @@ internal sealed class RefreshCoordinator : IAsyncDisposable
     private void ThrowIfDisposed()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+    }
+
+    private sealed class RefreshPump
+    {
+        internal Task Task { get; set; } = Task.CompletedTask;
     }
 }

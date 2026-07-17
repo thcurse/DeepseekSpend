@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Globalization;
 using DeepSeekSpendWidget.Models;
 using DeepSeekSpendWidget.ViewModels;
@@ -26,16 +25,35 @@ public sealed class WidgetViewModelTests
     }
 
     [Fact]
-    public void ApplySnapshot_sets_snapshot_first_and_formats_money_and_tokens()
+    public void ApplySnapshot_notifies_only_after_all_snapshot_values_are_current()
     {
         var viewModel = new WidgetViewModel(CultureInfo.InvariantCulture);
-        var changes = new List<string?>();
-        viewModel.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
         var snapshot = Snapshot();
+        var notifications = 0;
+        viewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName is not (
+                nameof(WidgetViewModel.CurrentSnapshot)
+                or nameof(WidgetViewModel.BalanceText)
+                or nameof(WidgetViewModel.TodayCostText)
+                or nameof(WidgetViewModel.MonthCostText)
+                or nameof(WidgetViewModel.TodayTotalTokensText)
+                or nameof(WidgetViewModel.TodayInputTokensText)
+                or nameof(WidgetViewModel.TodayOutputTokensText)))
+                return;
+            notifications++;
+            Assert.Same(snapshot, viewModel.CurrentSnapshot);
+            Assert.Equal("¥1,234.50", viewModel.BalanceText);
+            Assert.Equal("¥2.30", viewModel.TodayCostText);
+            Assert.Equal("¥45.67", viewModel.MonthCostText);
+            Assert.Equal("3,000", viewModel.TodayTotalTokensText);
+            Assert.Equal("1,000", viewModel.TodayInputTokensText);
+            Assert.Equal("2,000", viewModel.TodayOutputTokensText);
+        };
 
         viewModel.ApplySnapshot(snapshot);
 
-        Assert.Equal(nameof(WidgetViewModel.CurrentSnapshot), changes[0]);
+        Assert.Equal(7, notifications);
         Assert.Same(snapshot, viewModel.CurrentSnapshot);
         Assert.Equal("¥1,234.50", viewModel.BalanceText);
         Assert.Equal("¥2.30", viewModel.TodayCostText);
@@ -59,9 +77,26 @@ public sealed class WidgetViewModelTests
     {
         var viewModel = new WidgetViewModel(CultureInfo.InvariantCulture);
         var lastUpdated = new DateTimeOffset(2026, 7, 17, 12, 34, 56, TimeSpan.FromHours(8));
+        var expectedState = Enum.Parse<RefreshState>(stateName);
+        var notifications = 0;
+        viewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName is not (
+                nameof(WidgetViewModel.State)
+                or nameof(WidgetViewModel.StatusText)
+                or nameof(WidgetViewModel.IsRefreshing)
+                or nameof(WidgetViewModel.LastUpdatedText)))
+                return;
+            notifications++;
+            Assert.Equal(expectedState, viewModel.State);
+            Assert.Equal(status, viewModel.StatusText);
+            Assert.Equal(isRefreshing, viewModel.IsRefreshing);
+            Assert.Equal("最后更新 12:34:56", viewModel.LastUpdatedText);
+        };
 
-        viewModel.ApplyState(Enum.Parse<RefreshState>(stateName), lastUpdated);
+        viewModel.ApplyState(expectedState, lastUpdated);
 
+        Assert.Equal(4, notifications);
         Assert.Equal(status, viewModel.StatusText);
         Assert.Equal(isRefreshing, viewModel.IsRefreshing);
         Assert.Equal("最后更新 12:34:56", viewModel.LastUpdatedText);

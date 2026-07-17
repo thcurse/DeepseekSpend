@@ -141,12 +141,21 @@ public sealed class ProductionNavigationPolicyTests
 public sealed class ProductionResponsePolicyTests
 {
     [Theory]
-    [InlineData("https://platform.deepseek.com/api/v0/usage", 401, true)]
-    [InlineData("https://platform.deepseek.com/api/v0/usage", 403, true)]
-    [InlineData("https://platform.deepseek.com/api/v0/usage", 200, false)]
-    [InlineData("https://api.deepseek.com/usage", 401, false)]
-    [InlineData("http://platform.deepseek.com/api/v0/usage", 401, false)]
-    public void IsLoginRequired_requires_platform_auth_failure(
+    [InlineData("https://platform.deepseek.com/api/v0/users/42", 401, true)]
+    [InlineData("https://platform.deepseek.com/api/v0/users/42", 403, true)]
+    [InlineData("https://platform.deepseek.com/api/v0/usage/by_api_key/amount", 401, true)]
+    [InlineData("https://platform.deepseek.com/api/v0/usage/by_api_key/cost", 403, true)]
+    [InlineData("https://platform.deepseek.com/auth-api/v0/users/current", 401, true)]
+    [InlineData("https://platform.deepseek.com/api/v0/users/42", 200, false)]
+    [InlineData("https://platform.deepseek.com/", 403, false)]
+    [InlineData("https://platform.deepseek.com/static/app.js", 403, false)]
+    [InlineData("https://platform.deepseek.com/api/v0/usage", 403, false)]
+    [InlineData("https://platform.deepseek.com/api/v0/users", 403, false)]
+    [InlineData("https://platform.deepseek.com/api/v0/users_evil/42", 403, false)]
+    [InlineData("https://platform.deepseek.com/api/v0/users/42/details", 403, false)]
+    [InlineData("https://api.deepseek.com/api/v0/users/42", 401, false)]
+    [InlineData("http://platform.deepseek.com/api/v0/users/42", 401, false)]
+    public void IsLoginRequired_requires_verified_platform_endpoint(
         string value,
         int statusCode,
         bool expected)
@@ -154,5 +163,139 @@ public sealed class ProductionResponsePolicyTests
         Assert.Equal(
             expected,
             ProductionResponsePolicy.IsLoginRequired(new Uri(value), statusCode));
+    }
+}
+
+public sealed class ProfileDirectoryDeleterTests
+{
+    [Fact]
+    public async Task DeleteAsync_retries_io_failures_until_directory_is_gone()
+    {
+        var exists = true;
+        var attempts = 0;
+        var delays = new List<TimeSpan>();
+        var deleter = new ProfileDirectoryDeleter(
+            (_, recursive) =>
+            {
+                Assert.True(recursive);
+                attempts++;
+                if (attempts < 3)
+                    throw new IOException("locked");
+                exists = false;
+            },
+            _ => exists,
+            (delay, _) =>
+            {
+                delays.Add(delay);
+                return Task.CompletedTask;
+            });
+
+        await deleter.DeleteAsync("profile", CancellationToken.None);
+
+        Assert.Equal(3, attempts);
+        Assert.Equal(
+            [TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100)],
+            delays);
+        Assert.False(exists);
+    }
+
+    [Fact]
+    public async Task DeleteAsync_throws_last_io_failure_after_bounded_retries()
+    {
+        var attempts = 0;
+        var delays = new List<TimeSpan>();
+        var expected = new IOException("still locked");
+        var deleter = new ProfileDirectoryDeleter(
+            (_, _) =>
+            {
+                attempts++;
+                throw expected;
+            },
+            _ => true,
+            (delay, _) =>
+            {
+                delays.Add(delay);
+                return Task.CompletedTask;
+            });
+
+        var actual = await Assert.ThrowsAsync<IOException>(
+            () => deleter.DeleteAsync("profile", CancellationToken.None));
+
+        Assert.Same(expected, actual);
+        Assert.Equal(7, attempts);
+        Assert.Equal(
+            [50, 100, 200, 400, 800, 1000],
+            delays.Select(static delay => (int)delay.TotalMilliseconds));
+    }
+
+    [Fact]
+    public async Task DeleteAsync_propagates_cancellation_during_backoff()
+    {
+        var attempts = 0;
+        using var cancellation = new CancellationTokenSource();
+        var deleter = new ProfileDirectoryDeleter(
+            (_, _) =>
+            {
+                attempts++;
+                throw new IOException("locked");
+            },
+            _ => true,
+            (_, token) =>
+            {
+                cancellation.Cancel();
+                return Task.FromCanceled(token);
+            });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => deleter.DeleteAsync("profile", cancellation.Token));
+
+        Assert.Equal(1, attempts);
+    }
+
+    [Fact]
+    public async Task DeleteAsync_rechecks_existence_after_directory_not_found()
+    {
+        var exists = true;
+        var attempts = 0;
+        var deleter = new ProfileDirectoryDeleter(
+            (_, _) =>
+            {
+                attempts++;
+                if (attempts == 1)
+                    throw new DirectoryNotFoundException();
+                exists = false;
+            },
+            _ => exists,
+            (_, _) => Task.CompletedTask);
+
+        await deleter.DeleteAsync("profile", CancellationToken.None);
+
+        Assert.Equal(2, attempts);
+        Assert.False(exists);
+    }
+
+    [Fact]
+    public async Task DeleteAsync_does_not_retry_non_io_exception()
+    {
+        var attempts = 0;
+        var delays = 0;
+        var deleter = new ProfileDirectoryDeleter(
+            (_, _) =>
+            {
+                attempts++;
+                throw new InvalidOperationException("unexpected");
+            },
+            _ => true,
+            (_, _) =>
+            {
+                delays++;
+                return Task.CompletedTask;
+            });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => deleter.DeleteAsync("profile", CancellationToken.None));
+
+        Assert.Equal(1, attempts);
+        Assert.Equal(0, delays);
     }
 }

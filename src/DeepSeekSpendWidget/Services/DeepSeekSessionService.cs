@@ -8,11 +8,11 @@ namespace DeepSeekSpendWidget.Services;
 internal sealed class DeepSeekSessionService : IAsyncDisposable
 {
     private static readonly TimeSpan DefaultRefreshTimeout = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan WebViewReleaseDelay = TimeSpan.FromMilliseconds(200);
 
     private readonly Dispatcher _dispatcher;
     private readonly string _profilePath;
     private readonly TimeSpan _refreshTimeout;
+    private readonly ProfileDirectoryDeleter _profileDirectoryDeleter;
     private readonly SemaphoreSlim _operationGate = new(1, 1);
     private readonly object _captureSync = new();
 
@@ -25,13 +25,16 @@ internal sealed class DeepSeekSessionService : IAsyncDisposable
     internal DeepSeekSessionService(
         string? profilePath = null,
         TimeSpan? refreshTimeout = null,
-        Dispatcher? dispatcher = null)
+        Dispatcher? dispatcher = null,
+        ProfileDirectoryDeleter? profileDirectoryDeleter = null)
     {
         _dispatcher = dispatcher
             ?? System.Windows.Application.Current?.Dispatcher
             ?? Dispatcher.CurrentDispatcher;
         _profilePath = Path.GetFullPath(profilePath ?? GetDefaultProfilePath());
         _refreshTimeout = refreshTimeout ?? DefaultRefreshTimeout;
+        _profileDirectoryDeleter = profileDirectoryDeleter
+            ?? ProfileDirectoryDeleter.CreateDefault();
 
         if (_refreshTimeout <= TimeSpan.Zero || _refreshTimeout > DefaultRefreshTimeout)
             throw new ArgumentOutOfRangeException(nameof(refreshTimeout));
@@ -89,18 +92,25 @@ internal sealed class DeepSeekSessionService : IAsyncDisposable
         }
     }
 
-    internal async Task ClearLoginStateAsync()
+    internal async Task ClearLoginStateAsync(
+        CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        await _operationGate.WaitAsync();
+        await _operationGate.WaitAsync(cancellationToken);
         try
         {
             ThrowIfDisposed();
             await TearDownWebViewAsync();
-            await Task.Delay(WebViewReleaseDelay);
 
-            if (Directory.Exists(_profilePath) && IsProductionProfilePath(_profilePath))
-                Directory.Delete(_profilePath, recursive: true);
+            if (!Directory.Exists(_profilePath) || !IsProductionProfilePath(_profilePath))
+                return;
+
+            if (ContainsReparsePoint(_profilePath))
+                throw new IOException("The WebView2 profile path contains a reparse point.");
+
+            await _profileDirectoryDeleter.DeleteAsync(
+                _profilePath,
+                cancellationToken);
         }
         finally
         {
@@ -378,6 +388,41 @@ internal sealed class DeepSeekSessionService : IAsyncDisposable
                 && !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal));
     }
 
+    private static bool ContainsReparsePoint(string rootPath)
+    {
+        var productionRoot = TrimEndingSeparators(Path.GetFullPath(GetDefaultProfilePath()));
+        var current = TrimEndingSeparators(Path.GetFullPath(rootPath));
+        while (true)
+        {
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                return true;
+
+            if (string.Equals(current, productionRoot, StringComparison.OrdinalIgnoreCase))
+                break;
+
+            current = Directory.GetParent(current)?.FullName
+                ?? throw new IOException("The WebView2 profile path has no safe parent.");
+        }
+
+        var pending = new Stack<string>();
+        pending.Push(rootPath);
+
+        while (pending.TryPop(out var path))
+        {
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                return true;
+
+            if ((attributes & FileAttributes.Directory) == 0)
+                continue;
+
+            foreach (var child in Directory.EnumerateFileSystemEntries(path))
+                pending.Push(child);
+        }
+
+        return false;
+    }
+
     private static string TrimEndingSeparators(string path) =>
         path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
@@ -456,10 +501,118 @@ internal sealed class RefreshNavigationGate
 
 internal static class ProductionResponsePolicy
 {
+    private const string WalletEndpointPrefix = "/api/v0/users/";
+    private const string TokenEndpoint = "/api/v0/usage/by_api_key/amount";
+    private const string CostEndpoint = "/api/v0/usage/by_api_key/cost";
+    private const string CurrentUserEndpoint = "/auth-api/v0/users/current";
+
     internal static bool IsLoginRequired(Uri uri, int statusCode)
     {
         ArgumentNullException.ThrowIfNull(uri);
         return statusCode is 401 or 403
-            && ProductionNavigationPolicy.IsAllowed(uri);
+            && ProductionNavigationPolicy.IsAllowed(uri)
+            && IsVerifiedSensitiveEndpoint(uri);
+    }
+
+    private static bool IsVerifiedSensitiveEndpoint(Uri uri)
+    {
+        var path = Uri.UnescapeDataString(uri.AbsolutePath);
+        if (string.Equals(path, TokenEndpoint, StringComparison.Ordinal)
+            || string.Equals(path, CostEndpoint, StringComparison.Ordinal)
+            || string.Equals(path, CurrentUserEndpoint, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (!path.StartsWith(WalletEndpointPrefix, StringComparison.Ordinal))
+            return false;
+
+        var accountSegment = path[WalletEndpointPrefix.Length..];
+        return accountSegment.Length > 0
+            && !accountSegment.Contains('/', StringComparison.Ordinal);
+    }
+}
+
+internal sealed class ProfileDirectoryDeleter
+{
+    private static readonly TimeSpan[] RetryDelays =
+    [
+        TimeSpan.FromMilliseconds(50),
+        TimeSpan.FromMilliseconds(100),
+        TimeSpan.FromMilliseconds(200),
+        TimeSpan.FromMilliseconds(400),
+        TimeSpan.FromMilliseconds(800),
+        TimeSpan.FromMilliseconds(1000),
+    ];
+
+    private readonly Action<string, bool> _deleteDirectory;
+    private readonly Func<string, bool> _directoryExists;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+
+    internal ProfileDirectoryDeleter(
+        Action<string, bool> deleteDirectory,
+        Func<string, bool> directoryExists,
+        Func<TimeSpan, CancellationToken, Task> delay)
+    {
+        ArgumentNullException.ThrowIfNull(deleteDirectory);
+        ArgumentNullException.ThrowIfNull(directoryExists);
+        ArgumentNullException.ThrowIfNull(delay);
+        _deleteDirectory = deleteDirectory;
+        _directoryExists = directoryExists;
+        _delay = delay;
+    }
+
+    internal static ProfileDirectoryDeleter CreateDefault() => new(
+        static (path, recursive) => Directory.Delete(path, recursive),
+        Directory.Exists,
+        Task.Delay);
+
+    internal async Task DeleteAsync(
+        string profilePath,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profilePath);
+        Exception? lastFailure = null;
+
+        for (var attempt = 0; attempt <= RetryDelays.Length; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_directoryExists(profilePath))
+                return;
+
+            try
+            {
+                _deleteDirectory(profilePath, true);
+                if (!_directoryExists(profilePath))
+                    return;
+
+                lastFailure = new IOException(
+                    "The WebView2 profile directory still exists after deletion.");
+            }
+            catch (DirectoryNotFoundException exception)
+            {
+                if (!_directoryExists(profilePath))
+                    return;
+
+                lastFailure = exception;
+            }
+            catch (IOException exception)
+            {
+                lastFailure = exception;
+            }
+            catch (UnauthorizedAccessException exception)
+            {
+                lastFailure = exception;
+            }
+
+            if (!_directoryExists(profilePath))
+                return;
+
+            if (attempt == RetryDelays.Length)
+                throw lastFailure ?? new IOException(
+                    "The WebView2 profile directory could not be deleted.");
+
+            await _delay(RetryDelays[attempt], cancellationToken);
+        }
     }
 }
